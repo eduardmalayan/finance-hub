@@ -1,0 +1,403 @@
+<script>
+function updateJETotals(){
+  let totDr=0, totCr=0;
+  // Read directly from inputs to get real-time values
+  document.querySelectorAll('.je-line-row').forEach((row,i)=>{
+    const drInput = row.querySelectorAll('input[type="number"]')[1];
+    const crInput = row.querySelectorAll('input[type="number"]')[2];
+    totDr += parseFloat(drInput?.value)||0;
+    totCr += parseFloat(crInput?.value)||0;
+  });
+  const P2=n=>n===0?'\u20B10.00':'\u20B1'+n.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const drEl=document.getElementById('je-total-dr');
+  const crEl=document.getElementById('je-total-cr');
+  const statusEl=document.getElementById('je-balance-status');
+  if(drEl) drEl.textContent=P2(totDr);
+  if(crEl) crEl.textContent=P2(totCr);
+  const diff = Math.abs(totDr-totCr);
+  if(statusEl){
+    if(diff < 0.01 && totDr > 0){
+      statusEl.textContent='OK Balanced';
+      statusEl.className='je-balance-ok';
+    } else if(totDr===0&&totCr===0){
+      statusEl.textContent='! Add lines';
+      statusEl.className='je-balance-err';
+    } else {
+      statusEl.textContent=`! Diff: \u20B1${diff.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+      statusEl.className='je-balance-err';
+    }
+  }
+}
+
+function saveJE(){
+  const date = document.getElementById('je-date').value||tod();
+  const type = document.getElementById('je-type').value;
+  const desc = document.getElementById('je-desc').value.trim();
+  const ref  = document.getElementById('je-ref').value.trim();
+  const txnId = document.getElementById('je-txn-id').value;
+  const agent = document.getElementById('je-agent')?.value||'';
+
+  if(!desc){showJEMsg('Please enter a description/memo.','err');return;}
+  if((type==='SALES'||type==='PURCHASES')&&!agent){showJEMsg('Please select a Customer/Supplier for this transaction.','err');return;}
+  if(JE_LINES.length < 2){showJEMsg('A journal entry needs at least 2 lines.','err');return;}
+
+  // Collect actual values from inputs
+  const lineData = [];
+  document.querySelectorAll('.je-line-row').forEach((row,i)=>{
+    const acct = row.querySelector('select')?.value||'';
+    const inputs = row.querySelectorAll('input[type="number"]');
+    const qty   = parseFloat(inputs[0]?.value)||null;
+    const dr    = parseFloat(inputs[1]?.value)||0;
+    const cr    = parseFloat(inputs[2]?.value)||0;
+    const notesEl = row.querySelectorAll('input[type="text"]')[0];
+    const notes = notesEl?.value||'';
+    if(acct && (dr>0 || cr>0)) lineData.push({account:acct,debit:R(dr),credit:R(cr),qty,notes});
+  });
+
+  if(lineData.length < 2){showJEMsg('Add at least 2 lines with amounts.','err');return;}
+
+  const totDr = lineData.reduce((s,r)=>s+r.debit,0);
+  const totCr = lineData.reduce((s,r)=>s+r.credit,0);
+  if(Math.abs(totDr-totCr)>0.01){
+    showJEMsg(`Entry is not balanced. Difference: \u20B1${Math.abs(totDr-totCr).toLocaleString('en-PH',{minimumFractionDigits:2})}`, 'err');
+    return;
+  }
+
+  if(txnId){
+    // EDIT MODE: remove old lines for this txnId, re-add
+    LEDGER = LEDGER.filter(r=>r._txnId!==txnId);
+    newEntries = newEntries.filter(r=>r._txnId!==txnId);
+  }
+
+  const newTxnId = txnId || (Date.now().toString(36));
+  const postedBy = SHEETS_USER || localStorage.getItem('finhub_sheets_user') || 'Unknown';
+  const postedAt = new Date().toISOString();
+  // If editing, preserve original poster info
+  const originalEntry = txnId ? newEntries.find(r=>r._txnId===txnId) : null;
+  const originalPostedBy = originalEntry?.postedBy || postedBy;
+  const originalPostedAt = originalEntry?.postedAt || postedAt;
+  const editedBy = txnId ? postedBy : null;
+  const editedAt = txnId ? postedAt : null;
+  lineData.forEach((line,i)=>{
+    const entry = {
+      date, section:type, desc, account:line.account,
+      debit:line.debit, credit:line.credit, qty:line.qty,
+      notes: ref ? (line.notes ? ref+' . '+line.notes : ref) : line.notes,
+      agent: agent||null,
+      _id: Date.now()+i, _base:false, _txnId:newTxnId,
+      postedBy: originalPostedBy, postedAt: originalPostedAt,
+      ...(editedBy && {editedBy, editedAt})
+    };
+    LEDGER.push(entry);
+    newEntries.push(entry);
+  });
+
+  saveLS();updateFooter();renderAETable();
+  toast(`Journal entry posted (${lineData.length} lines)`,'ok');
+  if(typeof showAttachmentsPanel==='function')showAttachmentsPanel(newTxnId);
+  resetJE();
+}
+
+function resetJE(){
+  document.getElementById('je-txn-id').value='';
+  document.getElementById('add-title').textContent='New Journal Entry';
+  document.getElementById('je-date').value=tod();
+  document.getElementById('je-desc').value='';
+  document.getElementById('je-ref').value='';
+  document.getElementById('je-msg').style.display='none';
+  const agentEl=document.getElementById('je-agent');if(agentEl)agentEl.value='';
+  toggleJEAgent();
+  JE_LINES=[{account:'',debit:'',credit:'',qty:'',notes:''},{account:'',debit:'',credit:'',qty:'',notes:''}];
+  renderJELines();
+  const dr=document.getElementById('je-total-dr');if(dr)dr.textContent='\u20B10.00';
+  const cr=document.getElementById('je-total-cr');if(cr)cr.textContent='\u20B10.00';
+  const st=document.getElementById('je-balance-status');if(st){st.textContent='Add lines';st.className='je-balance-err';}
+  const ap=document.getElementById('je-attachments-card');if(ap)ap.style.display='none';
+}
+
+function toggleEMAgent(type, currentAgent){
+  const row=document.getElementById('em-agent-row');
+  const lbl=document.getElementById('em-agent-label');
+  const sel=document.getElementById('em-agent');
+  if(!row||!sel)return;
+  const show=(type==='SALES'||type==='PURCHASES'||type==='COLLECTION');
+  row.style.display=show?'':'none';
+  if(lbl)lbl.innerHTML=(type==='SALES'||type==='COLLECTION')?'Customer':'Supplier';
+  sel.innerHTML='<option value="">-- Select partner --</option>'+
+    AGENTS.map(a=>`<option value="${a.name}">${a.name}${a.ref?' ('+a.ref+')':''}</option>`).join('');
+  if(currentAgent)sel.value=currentAgent;
+}
+
+function toggleJEAgent(){
+  const type=document.getElementById('je-type')?.value||'';
+  const row=document.getElementById('je-agent-row');
+  const lbl=document.getElementById('je-agent-label');
+  if(!row)return;
+  const show=(type==='SALES'||type==='PURCHASES'||type==='COLLECTION');
+  row.style.display=show?'':'none';
+  if(lbl)lbl.innerHTML=(type==='SALES'||type==='COLLECTION')?'Customer <span style="color:var(--red)">*</span>':'Supplier <span style="color:var(--red)">*</span>';
+  // Populate agent dropdown from AGENTS list
+  const sel=document.getElementById('je-agent');if(!sel)return;
+  const agentType=(type==='SALES'||type==='COLLECTION')?'Customer':'Supplier';
+  const filtered=AGENTS.filter(a=>!a.type||a.type===agentType||a.type==='Both'||a.type==='Agent'||a.type==='Supplier'||a.type==='Customer');
+  const cur=sel.value;
+  sel.innerHTML='<option value="">-- Select partner --</option>'+
+    (filtered.length?filtered:AGENTS).map(a=>`<option value="${a.name}">${a.name}${a.ref?' ('+a.ref+')':''}</option>`).join('');
+  if(cur)sel.value=cur;
+}
+
+// Legacy alias
+function resetForm(){ resetJE(); }
+function saveEntry(){ saveJE(); }
+
+function showJEMsg(msg,t){
+  const el=document.getElementById('je-msg');
+  if(!el)return;
+  el.textContent=msg;el.style.display='block';
+  el.style.background=t==='ok'?'var(--green-bg)':'var(--red-bg)';
+  el.style.color=t==='ok'?'var(--green)':'var(--red)';
+  setTimeout(()=>el.style.display='none',4000);
+}
+function showAEMsg(msg,t){showJEMsg(msg,t);}
+
+// Render posted transactions grouped by _txnId
+function renderAETable(){
+  const container = document.getElementById('ae-table');
+  if(!container) return;
+
+  // Group newEntries by _txnId
+  const groups = {};
+  [...newEntries].reverse().forEach(e=>{
+    const key = e._txnId || e._id;
+    if(!groups[key]) groups[key]={date:e.date,desc:e.desc,section:e.section,lines:[],key};
+    groups[key].lines.push(e);
+  });
+
+  const txns = Object.values(groups);
+  document.getElementById('ae-count').textContent = txns.length+' transaction'+(txns.length!==1?'s':'');
+
+  if(!txns.length){
+    container.innerHTML='<div style="text-align:center;padding:24px;color:var(--text3);font-size:12.5px">No new entries yet. Use the form above to post your first journal entry.</div>';
+    return;
+  }
+
+  container.innerHTML = txns.map(txn=>{
+    const totDr = txn.lines.reduce((s,r)=>s+r.debit,0);
+    const totCr = txn.lines.reduce((s,r)=>s+r.credit,0);
+    const balanced = Math.abs(totDr-totCr)<0.01;
+    return `<div class="je-txn-card">
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+        <div>
+          <div style="font-size:12px;font-weight:700">${txn.date} &nbsp;--&nbsp; ${txn.desc}</div>
+          <div style="margin-top:3px">${secBadge(txn.section)} <span style="font-size:10.5px;color:var(--text3);margin-left:4px">${txn.lines.length} lines</span></div>
+        </div>
+        <div style="display:flex;gap:5px;align-items:center">
+          <span style="font-size:10.5px;${balanced?'color:var(--green)':'color:var(--red)'}">${balanced?'OK Balanced':'! Unbalanced'}</span>
+          <button class="icon-btn" onclick="editJETxn('${txn.key}')" title="Edit transaction">Edit</button>
+          <button class="icon-btn del" onclick="deleteTxn('${txn.key}')" title="Delete transaction"></button>
+        </div>
+      </div>
+      <table style="width:100%;font-size:11.5px;border-collapse:collapse">
+        <thead><tr style="background:var(--surface2)"><th style="padding:4px 8px;text-align:left;font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase">Account</th><th style="padding:4px 8px;text-align:right;font-size:10px;font-weight:700;color:var(--accent);text-transform:uppercase">Debit (\u20B1)</th><th style="padding:4px 8px;text-align:right;font-size:10px;font-weight:700;color:var(--red);text-transform:uppercase">Credit (\u20B1)</th><th style="padding:4px 8px;font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase">Notes</th></tr></thead>
+        <tbody>
+          ${txn.lines.map(l=>`<tr style="border-top:1px solid var(--border2)">
+            <td style="padding:4px 8px">${l.account}</td>
+            <td style="padding:4px 8px;text-align:right;color:var(--accent);font-family:'IBM Plex Mono',monospace">${l.debit>0?P(l.debit):''}</td>
+            <td style="padding:4px 8px;text-align:right;color:var(--red);font-family:'IBM Plex Mono',monospace">${l.credit>0?P(l.credit):''}</td>
+            <td style="padding:4px 8px;color:var(--text3);font-size:11px">${l.notes||''}</td>
+          </tr>`).join('')}
+          <tr style="border-top:1px solid var(--border);background:var(--surface2)">
+            <td style="padding:4px 8px;font-weight:700;font-size:11px">TOTALS</td>
+            <td style="padding:4px 8px;text-align:right;font-weight:700;color:var(--accent);font-family:'IBM Plex Mono',monospace">${P(totDr)}</td>
+            <td style="padding:4px 8px;text-align:right;font-weight:700;color:var(--red);font-family:'IBM Plex Mono',monospace">${P(totCr)}</td>
+            <td></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>`;
+  }).join('');
+}
+
+function editJETxn(txnKey){
+  openEditModal(txnKey);
+}
+
+function deleteTxn(txnKey){
+  if(!confirm('Delete this entire journal transaction? All its lines will be removed.')) return;
+  LEDGER = LEDGER.filter(r=>r._txnId!==txnKey && r._id.toString()!==txnKey.toString());
+  newEntries = newEntries.filter(r=>r._txnId!==txnKey && r._id.toString()!==txnKey.toString());
+  saveLS();updateFooter();renderAETable();
+  toast('Transaction deleted','warn');
+}
+
+// = TRANSACTION EDIT MODAL
+let EM_LINES = []; // working copy of lines being edited
+
+function openEdit(id){
+  // Find the entry and get its txnId (or use _id as key for single-line entries)
+  const r = LEDGER.find(e=>e._id===id);
+  if(!r) return;
+  const txnKey = r._txnId || r._id.toString();
+  openEditModal(txnKey);
+}
+
+function openEditModal(txnKey){
+  const g = x=>document.getElementById(x);
+  JE_ACCT_LIST = getAccountList();
+
+  // Gather all lines for this transaction (from newEntries for user entries)
+  let lines = newEntries.filter(e=>(e._txnId||e._id.toString())===txnKey.toString());
+  // If not in newEntries (base entry edited directly), find in LEDGER
+  if(!lines.length) lines = LEDGER.filter(e=>(e._txnId||e._id.toString())===txnKey.toString());
+  if(!lines.length) return;
+
+  const first = lines[0];
+  const ref = first.notes?.includes(' . ') ? first.notes.split(' . ')[0] : '';
+
+  g('em-txn-key').value = txnKey;
+  g('em-title').textContent = 'Edit Transaction -- ' + first.desc;
+  g('em-date').value = first.date;
+  g('em-type').value = first.section;
+  g('em-desc').value = first.desc;
+  g('em-ref').value = ref;
+  // Populate and show agent field
+  toggleEMAgent(first.section, first.agent||'');
+
+  EM_LINES = lines.map(l=>({
+    _id: l._id,
+    account: l.account,
+    debit: l.debit||0,
+    credit: l.credit||0,
+    qty: l.qty||'',
+    notes: ref ? (l.notes||'').replace(ref+' . ','') : (l.notes||'')
+  }));
+
+  renderEMLines();
+  g('edit-modal').classList.add('open');
+}
+
+function renderEMLines(){
+  const opts = JE_ACCT_LIST.map(a=>`<option value="${a}">${a}</option>`).join('');
+  const body = document.getElementById('em-lines-body');
+  if(!body) return;
+  body.innerHTML = EM_LINES.map((line,i)=>`
+    <div class="je-line-row">
+      <select onchange="EM_LINES[${i}].account=this.value" style="font-size:12px">${opts.replace(`value="${line.account}"`,`value="${line.account}" selected`)}</select>
+      <input type="number" value="${line.qty||''}" placeholder="\u2014" step="0.01" min="0" onchange="EM_LINES[${i}].qty=this.value" title="Qty">
+      <input type="number" class="dr-input" value="${line.debit||''}" placeholder="0.00" step="0.01" min="0" oninput="EM_LINES[${i}].debit=parseFloat(this.value)||0;updateEMTotals()" title="Debit">
+      <input type="number" class="cr-input" value="${line.credit||''}" placeholder="0.00" step="0.01" min="0" oninput="EM_LINES[${i}].credit=parseFloat(this.value)||0;updateEMTotals()" title="Credit">
+      <input type="text" value="${line.notes||''}" placeholder="Notes" onchange="EM_LINES[${i}].notes=this.value">
+      <button class="icon-btn del" onclick="removeEMLine(${i})" title="Remove line" style="justify-self:center">x</button>
+    </div>`).join('');
+  updateEMTotals();
+}
+
+function addEMLine(){
+  EM_LINES.push({account:'',debit:0,credit:0,qty:'',notes:''});
+  renderEMLines();
+  setTimeout(()=>{
+    const rows=document.querySelectorAll('#em-lines-body .je-line-row');
+    if(rows.length) rows[rows.length-1].querySelector('select')?.focus();
+  },50);
+}
+
+function removeEMLine(i){
+  if(EM_LINES.length<=1){toast('Need at least 1 line','err');return;}
+  EM_LINES.splice(i,1);
+  renderEMLines();
+}
+
+function updateEMTotals(){
+  const totDr = EM_LINES.reduce((s,l)=>s+(parseFloat(l.debit)||0),0);
+  const totCr = EM_LINES.reduce((s,l)=>s+(parseFloat(l.credit)||0),0);
+  const fmt = n=>'\u20B1'+n.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const dr=document.getElementById('em-total-dr');const cr=document.getElementById('em-total-cr');
+  const st=document.getElementById('em-balance-status');
+  if(dr)dr.textContent=fmt(totDr);if(cr)cr.textContent=fmt(totCr);
+  const diff=Math.abs(totDr-totCr);
+  if(st){
+    if(diff<0.01&&totDr>0){st.textContent='OK Balanced';st.style.color='var(--green)';}
+    else if(totDr===0&&totCr===0){st.textContent='! Add amounts';st.style.color='var(--amber)';}
+    else{st.textContent='! Diff: \u20B1'+diff.toLocaleString('en-PH',{minimumFractionDigits:2});st.style.color='var(--red)';}
+  }
+}
+
+function saveEditModal(){
+  const g = x=>document.getElementById(x);
+  const txnKey = g('em-txn-key').value;
+  const date = g('em-date').value;
+  const section = g('em-type').value;
+  const desc = g('em-desc').value.trim();
+  const ref = g('em-ref').value.trim();
+
+  if(!desc){toast('Description is required','err');return;}
+  if(EM_LINES.length<1){toast('Need at least 1 line','err');return;}
+
+  // Sync values from DOM inputs to EM_LINES (in case oninput wasn't fired)
+  document.querySelectorAll('#em-lines-body .je-line-row').forEach((row,i)=>{
+    if(!EM_LINES[i]) return;
+    EM_LINES[i].account = row.querySelector('select')?.value||EM_LINES[i].account;
+    const nums=row.querySelectorAll('input[type="number"]');
+    EM_LINES[i].qty = parseFloat(nums[0]?.value)||null;
+    EM_LINES[i].debit = parseFloat(nums[1]?.value)||0;
+    EM_LINES[i].credit = parseFloat(nums[2]?.value)||0;
+    const txt=row.querySelectorAll('input[type="text"]');
+    EM_LINES[i].notes = txt[0]?.value||'';
+  });
+
+  const lineData = EM_LINES.filter(l=>l.account && (l.debit>0||l.credit>0));
+  if(lineData.length<1){toast('Add at least 1 line with amounts','err');return;}
+
+  const totDr=lineData.reduce((s,l)=>s+l.debit,0);
+  const totCr=lineData.reduce((s,l)=>s+l.credit,0);
+  if(Math.abs(totDr-totCr)>0.01){
+    toast('Entry is not balanced. Fix the difference before saving.','err');return;
+  }
+
+  const agent = document.getElementById('em-agent')?.value||'';
+  const postedBy = SHEETS_USER||localStorage.getItem('finhub_sheets_user')||'Unknown';
+  const editedAt = new Date().toISOString();
+
+  // Remove old lines for this txnId
+  LEDGER = LEDGER.filter(r=>(r._txnId||r._id.toString())!==txnKey.toString());
+  newEntries = newEntries.filter(r=>(r._txnId||r._id.toString())!==txnKey.toString());
+
+  // Re-add updated lines
+  lineData.forEach((line,i)=>{
+    const entry={
+      date, section, desc,
+      account: line.account,
+      debit: line.debit,
+      credit: line.credit,
+      qty: line.qty||null,
+      notes: ref ? (line.notes ? ref+' . '+line.notes : ref) : line.notes,
+      agent: agent||null,
+      _id: Date.now()+i,
+      _base: false,
+      _txnId: txnKey,
+      editedBy: postedBy,
+      editedAt,
+    };
+    LEDGER.push(entry);
+    newEntries.push(entry);
+  });
+
+  saveLS();
+  closeModal('edit-modal');
+  toast('Transaction updated v','ok');
+  renderJournal();renderAETable();renderCOA();renderDash();renderTB();renderSCE();updateFooter();
+}
+
+function deleteEMTxn(){
+  const txnKey = document.getElementById('em-txn-key').value;
+  if(!confirm('Delete this entire transaction? All lines will be removed. This cannot be undone.'))return;
+  LEDGER = LEDGER.filter(r=>(r._txnId||r._id.toString())!==txnKey.toString());
+  newEntries = newEntries.filter(r=>(r._txnId||r._id.toString())!==txnKey.toString());
+  saveLS();
+  closeModal('edit-modal');
+  toast('Transaction deleted','warn');
+  renderJournal();renderAETable();renderCOA();renderDash();renderTB();renderSCE();updateFooter();
+}
+
+
+</script>

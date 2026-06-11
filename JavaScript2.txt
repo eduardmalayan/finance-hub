@@ -1,0 +1,620 @@
+<script>
+function getOpexBreakdown(e){
+  const c={};
+  e.filter(r=>r.debit>0 && !SKIP_ACCT.includes(r.account) &&
+    // Include if: section is opex/salary OR account is classified as Expense
+    (OPEX_SEC.includes(r.section) || isOpexAccount(r.account))
+  ).forEach(r=>{c[r.account]=(c[r.account]||0)+r.debit;});
+  return Object.entries(c).map(([k,v])=>({cat:k,amt:R(v)})).sort((a,b)=>b.amt-a.amt);
+}
+function getTotalOpex(e){return getOpexBreakdown(e).reduce((s,r)=>s+r.amt,0);}
+function getMonthlyPL(){
+  const m={};
+  LEDGER.forEach(r=>{
+    const k=r.date.slice(0,7);
+    if(!m[k])m[k]={m:k,rev:0,cogs:0,opex:0};
+    if(r.account==='Revenue')m[k].rev+=r.credit;
+    if(r.account==='Cost of Goods Sold'){
+      if(r.debit>0)m[k].cogs+=r.debit;
+      if(r.credit>0)m[k].cogs-=r.credit; // net out returns
+    }
+    // Use same logic as getOpexBreakdown: section-based OR account classification
+    if(r.debit>0&&!SKIP_ACCT.includes(r.account)&&(OPEX_SEC.includes(r.section)||isOpexAccount(r.account)))
+      m[k].opex+=r.debit;
+  });
+  return Object.values(m).sort((a,b)=>a.m.localeCompare(b.m));
+}
+function classify(acct){return CLASSIFICATIONS[acct]||{class:'\u2014',sub:'\u2014',normal:'\u2014'};}
+function secBadge(s){
+  const map={SALES:'b-sale',PURCHASES:'b-purchase',COLLECTION:'b-collection','SALARIES & WAGES':'b-salary','FUND TRANSFER':'b-transfer','CAPITAL & ADVANCES FROM SHAREHOLDERS':'b-capital','INTEREST EARNED':'b-interest','OPERATING EXPENSES, AMORTIZATION & DEPRECIATION':'b-expense'};
+  const lbl={SALES:'Sale',PURCHASES:'Purchase',COLLECTION:'Collection','SALARIES & WAGES':'Salary','FUND TRANSFER':'Transfer','CAPITAL & ADVANCES FROM SHAREHOLDERS':'Capital','INTEREST EARNED':'Interest','OPERATING EXPENSES, AMORTIZATION & DEPRECIATION':'Expense'};
+  return `<span class="badge ${map[s]||'b-expense'}">${lbl[s]||s}</span>`;
+}
+function updateFooter(){
+  document.getElementById('sf-total').textContent=LEDGER.length+' entries in ledger';
+  document.getElementById('sf-new').textContent=newEntries.length+' new entries added';
+  document.getElementById('ae-count').textContent=newEntries.length+' new';
+}
+function mkMetrics(id,arr){
+  document.getElementById(id).innerHTML=arr.map(m=>`<div class="metric ${m.c||''}"><div class="bar"></div><div class="lbl">${m.l}</div><div class="val">${m.v}</div>${m.ch?`<div class="chg ${m.cc||''}">${m.ch}</div>`:''}</div>`).join('');
+}
+
+// = NAV
+const TITLES={dashboard:'Dashboard',pl:'Profit & Loss',bs:'Balance Sheet',cf:'Cash Flow',tb:'Trial Balance',vat:'VAT Summary',ar:'AR Aging',ap:'AP Aging',recon:'Bank Reconciliation',journal:'Journal Entries',coa:'Chart of Accounts',add:'Add / Edit Entry',import:'Import / Scan',export:'Export Data',classifier:'Account Classifier',settings:'Settings'};
+function nav(id,btn){
+  console.log('[nav] called with id:',id);
+  document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+  document.querySelectorAll('.sb-item').forEach(b=>b.classList.remove('active'));
+  const pageEl=document.getElementById('page-'+id);
+  if(!pageEl){console.error('[nav] page element NOT FOUND: page-'+id);return;}
+  pageEl.classList.add('active');
+  console.log('[nav] page-'+id+' classes:',pageEl.className,'children:',pageEl.children.length,'scrollHeight:',pageEl.scrollHeight);
+  if(btn)btn.classList.add('active');
+  else{const b=document.querySelector(`.sb-item[onclick*="'${id}'"]`);if(b)b.classList.add('active');}
+  document.getElementById('tb-title').textContent=TITLES[id]||id;
+  document.getElementById('tb-sub').textContent=SETTINGS.name+' . Finance Hub';
+  // Scroll to top on every page change
+  try{window.scrollTo(0,0);}catch(e){} const main=document.querySelector('.main');if(main)main.scrollTop=0;
+  // Use setTimeout for all renders to ensure DOM is fully visible before rendering
+  setTimeout(()=>{
+    try{
+      if(id==='dashboard')renderDash();
+      else if(id==='pl')renderPL();
+      else if(id==='bs')renderBS();
+      else if(id==='cf')renderCF();
+      else if(id==='sce')renderSCE();
+      else if(id==='sales')renderSales();
+      else if(id==='inventory')renderInventory();
+      else if(id==='tb')renderTB();
+      else if(id==='vat')renderVAT();
+      else if(id==='ar')renderAR();
+      else if(id==='ap')renderAP();
+      else if(id==='recon'){populateReconAcctSelects();renderRecon();}
+      else if(id==='journal')renderJournal();
+      else if(id==='coa')renderCOA();
+      else if(id==='add'){JE_ACCT_LIST=getAccountList();renderJELines();renderAETable();toggleJEAgent();}
+      else if(id==='agents')renderAgents();
+      else if(id==='classifier')renderClassifier();
+      else if(id==='settings')loadSettingsPage();
+      // Force height if content exists but scrollHeight is 0 (iframe vh bug)
+      const el2=document.getElementById('page-'+id);
+      if(el2){
+        if(el2.scrollHeight===0 && el2.innerHTML.length>100){
+          el2.style.minHeight='600px';
+          console.log('[nav] forced minHeight on page-'+id,'innerHTML len:',el2.innerHTML.length);
+        } else {
+          el2.style.minHeight='';
+          console.log('[nav] AFTER render page-'+id+' scrollHeight:',el2.scrollHeight,'innerHTML len:',el2.innerHTML.length);
+        }
+      }
+    }catch(e){console.warn('nav render error:',id,e);}
+  },30);
+}
+function quickExport(){const active=document.querySelector('.page.active');const id=active?.id?.replace('page-','');if(id)xls(id);else xls('journal');}
+
+// = DASHBOARD
+function renderDash(){
+  const f=document.getElementById('dash-from').value||'2026-01-01';
+  const t=document.getElementById('dash-to').value||'2026-04-30';
+  document.getElementById('dash-range-label').textContent=`${fmtD(f)} -- ${fmtD(t)}`;
+  const e=ledgerRange(f,t);
+  const rev=getRevenue(e),cogs=getCOGS(e),gp=rev-cogs,opex=getTotalOpex(e),np=gp-opex;
+  mkMetrics('dash-metrics',[
+    {l:'Revenue',v:P(rev),ch:`${fmtD(f)} - ${fmtD(t)}`,cc:'bl',c:'c-blue'},
+    {l:'Gross Profit',v:P(gp),ch:rev>0?R(gp/rev*100,1)+'% gross margin':'\u2014',cc:'up',c:'c-green'},
+    {l:'Net Profit',v:P(np),ch:np>=0?'= Profitable':'= Loss',cc:np>=0?'up':'dn',c:np>=0?'c-green':'c-red'},
+    {l:'Net Margin',v:rev>0?R(np/rev*100,1)+'%':'\u2014',cc:np>=0?'up':'dn',c:np>=0?'c-green':'c-red'},
+    {l:'Total Assets',v:(()=>{const b=getBS();return(b.isEmpty||b.totalAssets===0)?'\u2014':P(b.totalAssets);})(),ch:'From journal entries',c:'c-blue'},
+    {l:'Total Cash',v:(()=>{const b=getBS();return(b.isEmpty||b.totalCash===0)?'\u2014':P(b.totalCash);})(),ch:'All cash accounts'},
+  ]);
+  const mpl=getMonthlyPL();
+  const ec=['#1a56db','#991b1b','#166534'];
+  if(cDashBar)cDashBar.destroy();
+  cDashBar=new Chart(document.getElementById('dash-bar'),{type:'bar',data:{labels:mpl.map(m=>m.m.replace('20','').replace('-','/')),datasets:[{label:'Revenue',data:mpl.map(m=>Math.round(m.rev)),backgroundColor:'#1a56db',borderRadius:4},{label:'COGS',data:mpl.map(m=>Math.round(m.cogs)),backgroundColor:'#991b1b',borderRadius:4},{label:'GP',data:mpl.map(m=>Math.round(m.rev-m.cogs)),backgroundColor:'#16a34a',borderRadius:4}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{autoSkip:true,maxTicksLimit:10,font:{size:10}}},y:{ticks:{callback:v=>v>=1e6?'\u20B1'+(v/1e6).toFixed(1)+'M':v>=1000?'\u20B1'+(v/1000).toFixed(0)+'K':'\u20B1'+v,font:{size:10}}}}}}); 
+  const opexArr=getOpexBreakdown(e);
+  const pec=['#1a56db','#991b1b','#92400e','#166534','#0f766e','#6d28d9','#b45309','#334155'];
+  document.getElementById('dash-pie-leg').innerHTML=opexArr.slice(0,5).map((c,i)=>`<span style="display:flex;align-items:center;gap:3px"><span style="width:8px;height:8px;background:${pec[i]};border-radius:2px;display:inline-block"></span>${c.cat.slice(0,18)}</span>`).join('');
+  if(cDashPie)cDashPie.destroy();
+  cDashPie=new Chart(document.getElementById('dash-pie'),{type:'doughnut',data:{labels:opexArr.map(c=>c.cat),datasets:[{data:opexArr.map(c=>c.amt),backgroundColor:pec,borderWidth:0}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{callbacks:{label:ctx=>' '+ctx.label+': '+P(ctx.raw)}}}}});
+  if(cDashLine)cDashLine.destroy();
+  cDashLine=new Chart(document.getElementById('dash-line'),{type:'line',data:{labels:mpl.map(m=>m.m.replace('20','').replace('-','/')),datasets:[{label:'Net Profit',data:mpl.map(m=>Math.round(m.rev-m.cogs-m.opex)),borderColor:'#16a34a',backgroundColor:'rgba(22,163,74,.1)',fill:true,tension:.4,pointRadius:3,pointBackgroundColor:'#16a34a'}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{autoSkip:true,maxTicksLimit:10,font:{size:10}}},y:{ticks:{callback:v=>v>=1e6?'\u20B1'+(v/1e6).toFixed(1)+'M':v>=1000?'\u20B1'+(v/1000).toFixed(0)+'K':'\u20B1'+v,font:{size:10}}}}}});
+  const grossM=rev>0?R(gp/rev*100,1):null;
+  const netM=rev>0?R(np/rev*100,1):null;
+  const bs=getBS();
+  const isEmpty=LEDGER.length===0;
+  // Current Ratio = Current Assets / Current Liabilities (approx from BS)
+  const curAssets=isEmpty?null:R(LEDGER.filter(r=>{const cl=classify(r.account).sub||'';return['Current Asset','Cash'].some(w=>cl.includes(w));}).reduce((s,r)=>s+r.debit-r.credit,0));
+  const curLiabs=isEmpty?null:R(LEDGER.filter(r=>{const cl=classify(r.account).sub||'';return cl.includes('Current Liability');}).reduce((s,r)=>s+r.credit-r.debit,0));
+  const curRatio=(curLiabs&&curLiabs>0&&curAssets!==null)?R(curAssets/curLiabs,2):null;
+  // Debt-to-Equity
+  const dte=(bs.totalEquity>0)?R(bs.totalLiabs/bs.totalEquity,2):null;
+  // ROE = Net Income / Total Equity
+  const totalNI=isEmpty?null:R(getMonthlyPL().reduce((s,m)=>s+(m.np||0),0));
+  const roe=(bs.totalEquity>0&&totalNI!==null)?R(totalNI/bs.totalEquity*100,1):null;
+  const fmt=(v,suffix)=>v===null?'\u2014':(v+suffix);
+  document.getElementById('dash-ratios').innerHTML=[
+    ['Gross Margin',fmt(grossM,'%'),grossM===null?'-- No data':grossM>20?'OK Good':grossM>10?'!\uFE0F Thin':'X Low'],
+    ['Net Margin',fmt(netM,'%'),netM===null?'-- No data':netM>5?'OK Profitable':netM>0?'!\uFE0F Slim':'X Loss'],
+    ['COGS/Revenue',rev>0?R(cogs/rev*100,1)+'%':'\u2014',rev>0?' Efficiency':'-- No data'],
+    ['Current Ratio',curRatio===null?'\u2014':curRatio+'x',curRatio===null?'-- No data':curRatio>1.5?'OK Healthy':curRatio>1?'OK Above 1.0':curRatio>0?'!\uFE0F Low':'X Below 1'],
+    ['Debt-to-Equity',dte===null?'\u2014':dte+'x',dte===null?'-- No data':dte<1?'OK Low leverage':dte<3?'!\uFE0F Moderate':' !\uFE0F High leverage'],
+    ['ROE',fmt(roe,'%'),roe===null?'-- No data':roe>12?'OK Strong':roe>0?'OK Positive':'X Negative'],
+  ].map(r=>`<tr><td style="font-family:'IBM Plex Sans',sans-serif">${r[0]}</td><td class="num">${r[1]}</td><td style="font-size:11.5px;font-family:'IBM Plex Sans',sans-serif">${r[2]}</td></tr>`).join('');
+  const recent=[...LEDGER].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,12);
+  document.getElementById('dash-recent').innerHTML=recent.map(r=>`<tr${r._base?'':' style="background:var(--gold-bg)"'}><td style="font-family:'IBM Plex Sans',sans-serif">${r.date}</td><td style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:'IBM Plex Sans',sans-serif">${r.desc}</td><td style="font-family:'IBM Plex Sans',sans-serif;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.account}</td><td>${secBadge(r.section)}${r._base?'':'<span class="badge b-new" style="margin-left:3px">New</span>'}</td><td class="dr">${r.debit>0?P(r.debit):''}</td><td class="cr">${r.credit>0?P(r.credit):''}</td><td class="no-print" style="white-space:nowrap"><button class="icon-btn" onclick="openEdit(${r._id})" title="Edit">Edit</button> <button class="icon-btn del" onclick="confirmDel(${r._id})" title="Delete"></button></td></tr>`).join('');
+}
+
+// = P&L
+const PL_SELS={
+  monthly:(()=>{const now=new Date();const opts=[];for(let i=0;i<24;i++){const d=new Date(now.getFullYear(),now.getMonth()-i,1);const v=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');const lbl=d.toLocaleString('default',{month:'short'})+' '+d.getFullYear();opts.push(`<option value="${v}">${lbl}</option>`);}return`<select id="pls-m" onchange="renderPL()" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">${opts.join('')}</select>`;})(),
+  quarterly:'<select id="pls-q" onchange="renderPL()" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none"><option value="2026-Q1">Q1 2026 (Jan-Mar)</option><option value="2026-Q2">Q2 2026 (Apr-Jun)</option><option value="2025-Q4">Q4 2025 (Oct-Dec)</option><option value="2025-Q3">Q3 2025 (Jul-Sep)</option><option value="2025-Q2">Q2 2025 (Apr-Jun)</option><option value="2025-Q1">Q1 2025 (Jan-Mar)</option></select>',
+  annual:'<select id="pls-y" onchange="renderPL()" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none"><option value="2026">2026 (YTD)</option><option value="2025">2025 (Full Year)</option></select>',
+  custom:'<input type="date" id="pls-f" value="2026-01-01" onchange="renderPL()" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none"> <span style="color:var(--text3);margin:0 4px">-></span> <input type="date" id="pls-t" value="2026-04-30" onchange="renderPL()" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">'
+};
+function setPLP(mode,btn){
+  plMode=mode;
+  document.querySelectorAll('.ptab').forEach(b=>b.classList.remove('active'));btn.classList.add('active');
+  document.getElementById('pl-selectors').innerHTML=PL_SELS[mode]||'';
+  renderPL();
+}
+function getPLRange(){
+  if(plMode==='monthly'){const m=document.getElementById('pls-m')?.value||new Date().toISOString().slice(0,7);const[y,mo]=m.split('-').map(Number);return[`${m}-01`,`${m}-${String(new Date(y,mo,0).getDate()).padStart(2,'0')}`,m];}
+  if(plMode==='quarterly'){const v=document.getElementById('pls-q')?.value||'2026-Q1';const[yr,q]=v.split('-Q');const qi=parseInt(q),sm=(qi-1)*3+1,em=qi*3;const td=new Date(parseInt(yr),em,0);return[`${yr}-${String(sm).padStart(2,'0')}-01`,`${yr}-${String(em).padStart(2,'0')}-${String(td.getDate()).padStart(2,'0')}`,v];}
+  if(plMode==='annual'){const yr=document.getElementById('pls-y')?.value||'2026';return[`${yr}-01-01`,`${yr}-12-31`,`FY ${yr}`];}
+  const f=document.getElementById('pls-f')?.value||'2026-01-01';const t=document.getElementById('pls-t')?.value||'2026-04-30';return[f,t,`${f} -> ${t}`];
+}
+function renderPL(){
+  const[f,t,lbl]=getPLRange();
+  const e=ledgerRange(f,t);
+  const rev=getRevenue(e),cogs=getCOGS(e),gp=rev-cogs;
+  const int=e.filter(r=>r.account==='Interest Income').reduce((s,r)=>s+r.credit,0);
+  const opexArr=getOpexBreakdown(e),opex=opexArr.reduce((s,r)=>s+r.amt,0);
+  const tax=e.filter(r=>r.account==='Provision for income tax'&&r.debit>0).reduce((s,r)=>s+r.debit,0)+e.filter(r=>r.account==='Provision for Income Tax'&&r.debit>0).reduce((s,r)=>s+r.debit,0);
+  const dep=e.filter(r=>r.account==='Depreciation Expense'&&r.debit>0).reduce((s,r)=>s+r.debit,0);
+  const np=gp+int-opex-dep-tax;
+  document.getElementById('pl-badge').style.display='flex';
+  document.getElementById('pl-badge-txt').textContent=lbl;
+  mkMetrics('pl-metrics',[
+    {l:'Revenue',v:P(rev),c:'c-blue'},{l:'COGS',v:P(cogs),c:'c-red'},{l:'Gross Profit',v:P(gp),ch:rev>0?R(gp/rev*100,1)+'% margin':'\u2014',cc:'up',c:'c-green'},{l:'Total Opex',v:P(opex),c:'c-amber'},{l:'Net Profit',v:P(np),ch:np>=0?'= Profitable':'= Loss',cc:np>=0?'up':'dn',c:np>=0?'c-green':'c-red'},
+  ]);
+  document.getElementById('pl-stmt').innerHTML=`
+    <tr><td class="sec" colspan="2">Income</td></tr>
+    <tr><td style="padding-left:14px">Revenue</td><td class="num" style="color:var(--teal)">${P(rev)}</td></tr>
+    <tr><td style="padding-left:14px">Cost of goods sold</td><td class="num" style="color:var(--red)">(${P(cogs)})</td></tr>
+    <tr class="sub"><td>Gross Profit</td><td class="num">${P(gp)}</td></tr>
+    <tr><td style="padding-left:14px">Interest & other income</td><td class="num">${P(int)}</td></tr>
+    <tr><td class="sec" colspan="2">Operating Expenses</td></tr>
+    ${opexArr.map(r=>`<tr><td style="padding-left:14px">${r.cat}</td><td class="num" style="color:var(--amber)">(${P(r.amt)})</td></tr>`).join('')}
+    <tr class="sub"><td>Total Operating Expenses</td><td class="num">(${P(opex)})</td></tr>
+    <tr class="sub"><td>EBITDA</td><td class="num">${P(gp+int-opex)}</td></tr>
+    <tr><td style="padding-left:14px">Depreciation expense</td><td class="num" style="color:var(--amber)">${dep>0?'('+P(dep)+')':'\u2014'}</td></tr>
+    <tr><td style="padding-left:14px">Provision for income tax</td><td class="num" style="color:var(--amber)">${tax>0?'('+P(tax)+')':'\u2014'}</td></tr>
+    <tr class="tot"><td>Net Profit (Loss)</td><td class="num" style="color:${np>=0?'#86efac':'#fca5a5'}">${np>=0?P(np):'('+P(Math.abs(np))+')'}</td></tr>`;
+  const tot=opex||1;
+  document.getElementById('pl-opex').innerHTML=opexArr.map(r=>`<tr><td style="font-family:'IBM Plex Sans',sans-serif">${r.cat}</td><td class="num">${P(r.amt)}</td><td class="num">${R(r.amt/tot*100,1)}%</td></tr>`).join('')+`<tr class="sub"><td>Total</td><td class="num">${P(opex)}</td><td class="num">100%</td></tr>`;
+  const mpl=getMonthlyPL();
+  if(cPL)cPL.destroy();
+  cPL=new Chart(document.getElementById('pl-chart'),{type:'line',data:{labels:mpl.map(m=>m.m.replace('20','').replace('-','/')),datasets:[{label:'Revenue',data:mpl.map(m=>Math.round(m.rev)),borderColor:'#1a56db',fill:false,tension:.3,pointRadius:3,borderDash:[]},{label:'COGS',data:mpl.map(m=>Math.round(m.cogs)),borderColor:'#991b1b',fill:false,tension:.3,pointRadius:3,borderDash:[6,3]},{label:'Net Profit',data:mpl.map(m=>Math.round(m.rev-m.cogs-m.opex)),borderColor:'#16a34a',fill:false,tension:.3,pointRadius:3,borderDash:[2,2]}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{autoSkip:true,maxTicksLimit:12,font:{size:10}}},y:{ticks:{callback:v=>v>=1e6?'\u20B1'+(v/1e6).toFixed(1)+'M':v>=1000?'\u20B1'+(v/1000).toFixed(0)+'K':'\u20B1'+v,font:{size:10}}}}}});
+}
+
+// = CASH FLOW
+
+
+// = TRIAL BALANCE
+function renderTB(){
+  const f=document.getElementById('tb-from').value||'2025-03-01';
+  const t=document.getElementById('tb-to').value||'2026-04-30';
+  const e=ledgerRange(f,t);
+  const accts={};
+  e.forEach(r=>{if(!accts[r.account])accts[r.account]={a:r.account,dr:0,cr:0};accts[r.account].dr+=r.debit;accts[r.account].cr+=r.credit;});
+  const rows=Object.values(accts).sort((a,b)=>a.a.localeCompare(b.a));
+  const totDr=rows.reduce((s,r)=>s+r.dr,0),totCr=rows.reduce((s,r)=>s+r.cr,0);
+  mkMetrics('tb-metrics',[{l:'Accounts',v:rows.length,ch:'Unique accounts in period'},{l:'Total Debits',v:P(totDr),c:'c-blue'},{l:'Total Credits',v:P(totCr),c:'c-red'},{l:'Difference',v:P(Math.abs(totDr-totCr)),ch:Math.abs(totDr-totCr)<0.01?'OK Balanced':'!\uFE0F Check entries',cc:Math.abs(totDr-totCr)<0.01?'up':'dn'}]);
+  document.getElementById('tb-body').innerHTML=rows.map(r=>{
+    const cl=classify(r.a);const bal=R(r.dr-r.cr);
+    const isNormal=(cl.normal==='Debit'&&bal>=0)||(cl.normal==='Credit'&&bal<=0)||(cl.normal==='\u2014');
+    return`<tr><td style="font-family:'IBM Plex Sans',sans-serif;font-weight:500">${r.a}</td><td><span class="badge" style="background:var(--surface2);color:var(--text2)">${cl.class}</span></td><td style="font-family:'IBM Plex Sans',sans-serif;font-size:11.5px;color:var(--text3)">${cl.sub}</td><td class="dr">${r.dr>0?P(r.dr):''}</td><td class="cr">${r.cr>0?P(r.cr):''}</td><td class="num" style="${bal>0?'color:var(--accent)':bal<0?'color:var(--red)':''}">${P(Math.abs(bal))} ${bal<0?'Cr':bal>0?'Dr':''}</td></tr>`;
+  }).join('')+`<tr class="tot"><td colspan="3">TOTALS</td><td class="num">${P(totDr)}</td><td class="num">${P(totCr)}</td><td class="num">${Math.abs(totDr-totCr)<0.01?'OK Balanced':'!\uFE0F '+P(Math.abs(totDr-totCr))}</td></tr>`;
+}
+
+// = VAT
+function renderVAT(){
+  const qtr=document.getElementById('vat-qtr').value;
+  let months=getMonthlyPL().map(m=>m.m);
+  if(qtr!=='all'){const[yr,q]=qtr.split('-Q');if(q){const qi=parseInt(q),sm=(qi-1)*3+1,em=qi*3;months=months.filter(m=>m.startsWith(yr)&&parseInt(m.slice(5))>=sm&&parseInt(m.slice(5))<=em);}}
+  const rows=months.map(m=>{
+    const[vy,vm]=m.split('-').map(Number);const vLastDay=new Date(vy,vm,0).getDate();const e=ledgerRange(m+'-01',m+'-'+String(vLastDay).padStart(2,'0'));
+    const out=e.filter(r=>r.account==='Output VAT').reduce((s,r)=>s+r.credit,0);
+    const inp=e.filter(r=>r.account==='Input VAT').reduce((s,r)=>s+r.debit,0);
+    return{m,out:R(out),inp:R(inp),net:R(out-inp)};
+  }).filter(r=>r.out>0||r.inp>0);
+  const tOut=rows.reduce((s,r)=>s+r.out,0),tIn=rows.reduce((s,r)=>s+r.inp,0);
+  mkMetrics('vat-metrics',[{l:'Total Output VAT',v:P(tOut),c:'c-red'},{l:'Total Input VAT',v:P(tIn),c:'c-green'},{l:'Net VAT Payable',v:P(tOut-tIn),ch:'Amount owed to BIR',c:'c-amber'},{l:'Periods',v:rows.length}]);
+  document.getElementById('vat-table').innerHTML=rows.map(r=>`<tr><td style="font-family:'IBM Plex Sans',sans-serif">${r.m}</td><td class="num" style="color:var(--red)">${P(r.out)}</td><td class="num" style="color:var(--green)">${P(r.inp)}</td><td class="num" style="font-weight:600">${P(r.net)}</td><td>${r.net>0?'<span class="badge b-expense">Payable</span>':r.net<0?'<span class="badge b-collection">Excess Input</span>':'<span class="badge b-transfer">Zero</span>'}</td></tr>`).join('')+`<tr class="tot"><td>TOTALS</td><td class="num">${P(tOut)}</td><td class="num">${P(tIn)}</td><td class="num">${P(tOut-tIn)}</td><td></td></tr>`;
+  if(cVAT)cVAT.destroy();
+  cVAT=new Chart(document.getElementById('vat-chart'),{type:'bar',data:{labels:rows.map(r=>r.m.replace('20','').replace('-','/')),datasets:[{label:'Output VAT',data:rows.map(r=>r.out),backgroundColor:'#991b1b',borderRadius:3},{label:'Input VAT',data:rows.map(r=>r.inp),backgroundColor:'#166534',borderRadius:3}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'top',labels:{boxWidth:9,font:{size:10}}}},scales:{y:{ticks:{callback:v=>v>=1e6?'\u20B1'+(v/1e6).toFixed(1)+'M':v>=1000?'\u20B1'+(v/1000).toFixed(0)+'K':'\u20B1'+v,font:{size:10}}}}}});
+}
+
+// = AR
+let cARAging;
+function renderAR(){
+  const now = new Date();
+  const arEntries = LEDGER.filter(r=>r.account==='Accounts Receivables - Customer');
+  // Get all unique customers from SALES/COLLECTION entries
+  const customerNames = [...new Set(
+    LEDGER.filter(r=>(r.section==='SALES'||r.section==='COLLECTION')&&r.agent)
+      .map(r=>r.agent)
+  )].sort();
+  // Also include any without agent tagged as "Untagged"
+  const hasUntagged = arEntries.some(r=>!r.agent);
+  if(hasUntagged && arEntries.length) customerNames.push('Untagged');
+
+  // Populate customer filter dropdown
+  const filterSel = document.getElementById('ar-filter-customer');
+  if(filterSel){
+    const cur = filterSel.value;
+    filterSel.innerHTML = '<option value="">All Customers</option>' +
+      customerNames.map(c=>`<option value="${c}">${c}</option>`).join('');
+    if(cur) filterSel.value = cur;
+  }
+  const filterCustomer = filterSel?.value||'all';
+
+  // Build per-customer data
+  function getCustomerData(cust){
+    const isUntagged = cust==='Untagged';
+    const custEntries = arEntries.filter(r=>isUntagged?!r.agent:r.agent===cust);
+    const billed = R(custEntries.filter(r=>r.debit>0).reduce((s,r)=>s+r.debit,0));
+    const collected = R(custEntries.filter(r=>r.credit>0).reduce((s,r)=>s+r.credit,0));
+    const outstanding = Math.max(0,R(billed-collected));
+    // Aging: find oldest unpaid invoice dates
+    const invoices = LEDGER.filter(r=>r.account==='Accounts Receivables - Customer'&&r.debit>0&&(isUntagged?!r.agent:r.agent===cust));
+    let b0=0,b30=0,b60=0,b90=0,b90p=0;
+    invoices.forEach(inv=>{
+      const days=Math.floor((now-new Date(inv.date+'T00:00'))/86400000);
+      const amt=inv.debit;
+      if(days<0)b0+=amt;
+      else if(days<31)b30+=amt;
+      else if(days<61)b60+=amt;
+      else if(days<91)b90+=amt;
+      else b90p+=amt;
+    });
+    return{cust,billed,collected,outstanding,b0:R(b0),b30:R(b30),b60:R(b60),b90:R(b90),b90p:R(b90p)};
+  }
+
+  const custData = customerNames.length
+    ? customerNames.map(getCustomerData).filter(c=>c.billed>0||c.outstanding>0)
+    : [];
+
+  const totalBilled = R(custData.reduce((s,c)=>s+c.billed,0));
+  const totalCollected = R(custData.reduce((s,c)=>s+c.collected,0));
+  const totalOut = R(custData.reduce((s,c)=>s+c.outstanding,0));
+  const collRate = totalBilled>0?R(totalCollected/totalBilled*100,1):0;
+
+  mkMetrics('ar-metrics',[
+    {l:'Total Billed',v:P(totalBilled),c:'c-blue'},
+    {l:'Total Collected',v:P(totalCollected),c:'c-green'},
+    {l:'Outstanding',v:P(totalOut),c:totalOut>0?'c-red':'c-green'},
+    {l:'Collection Rate',v:collRate+'%',ch:collRate>=90?'OK Excellent':'! Monitor',cc:collRate>=90?'up':'dn'},
+  ]);
+
+  // Summary table per customer
+  const statusBadge = out => out<=0?'<span class="badge b-collection">Cleared</span>':'<span class="badge b-expense">Outstanding</span>';
+  const arTbl = document.getElementById('ar-table');
+  if(arTbl){
+    if(!custData.length){
+      arTbl.innerHTML='<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text3)">No AR entries yet. Tag customers on Sales/Collection journal entries.</td></tr>';
+    } else {
+      arTbl.innerHTML = custData.map(c=>`<tr>
+        <td style="font-weight:600">${c.cust}</td>
+        <td class="num">${P(c.billed)}</td>
+        <td class="num" style="color:var(--green)">${P(c.collected)}</td>
+        <td class="num" style="color:${c.outstanding>0?'var(--red)':'var(--green)'};font-weight:700">${P(c.outstanding)}</td>
+        <td class="num">${c.b0>0?P(c.b0):'\u2014'}</td>
+        <td class="num">${c.b30>0?P(c.b30):'\u2014'}</td>
+        <td class="num">${c.b60>0?P(c.b60):'\u2014'}</td>
+        <td class="num">${c.b90>0?P(c.b90):'\u2014'}</td>
+        <td class="num">${c.b90p>0?P(c.b90p):'\u2014'}</td>
+        <td>${statusBadge(c.outstanding)}</td>
+      </tr>`).join('') +
+      `<tr class="tot"><td>TOTAL</td><td class="num">${P(totalBilled)}</td><td class="num">${P(totalCollected)}</td><td class="num">${P(totalOut)}</td><td colspan="5"></td><td></td></tr>`;
+    }
+  }
+
+  // Detail table
+  const detailEntries = arEntries.filter(r=>filterCustomer===''||r.agent===filterCustomer||(filterCustomer==='Untagged'&&!r.agent))
+    .sort((a,b)=>a.date.localeCompare(b.date));
+  let running=0;
+  const detailTbl = document.getElementById('ar-detail-table');
+  if(detailTbl){
+    detailTbl.innerHTML = detailEntries.length ? detailEntries.map(r=>{
+      running += R(r.debit-r.credit);
+      return`<tr>
+        <td>${r.date}</td>
+        <td>${r.agent||'<span style="color:var(--text3)">Untagged</span>'}</td>
+        <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.desc}</td>
+        <td style="font-size:11px;color:var(--text3)">${r.notes||'\u2014'}</td>
+        <td class="num" style="color:var(--accent)">${r.debit>0?P(r.debit):'\u2014'}</td>
+        <td class="num" style="color:var(--green)">${r.credit>0?P(r.credit):'\u2014'}</td>
+        <td class="num" style="font-weight:600;color:${running>=0?'var(--accent)':'var(--red)'}">${P(running)}</td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="7" style="text-align:center;padding:16px;color:var(--text3)">No entries for selected customer.</td></tr>';
+  }
+
+  // Chart: outstanding by customer
+  if(cAR)cAR.destroy();
+  const chartData = custData.filter(c=>c.outstanding>0);
+  cAR=new Chart(document.getElementById('ar-chart'),{type:'bar',data:{
+    labels:chartData.map(c=>c.cust),
+    datasets:[{label:'Outstanding',data:chartData.map(c=>c.outstanding),backgroundColor:'#991b1b',borderRadius:4}]
+  },options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{ticks:{callback:v=>'\u20B1'+(v>=1000?(v/1000).toFixed(0)+'K':v),font:{size:10}}},x:{ticks:{font:{size:10}}}}}});
+
+  // Chart: aging distribution
+  if(cARAging)cARAging.destroy();
+  const agingTotals=[
+    custData.reduce((s,c)=>s+c.b0,0),
+    custData.reduce((s,c)=>s+c.b30,0),
+    custData.reduce((s,c)=>s+c.b60,0),
+    custData.reduce((s,c)=>s+c.b90,0),
+    custData.reduce((s,c)=>s+c.b90p,0),
+  ];
+  cARAging=new Chart(document.getElementById('ar-aging-chart'),{type:'doughnut',data:{
+    labels:['Current','1-30d','31-60d','61-90d','90+d'],
+    datasets:[{data:agingTotals,backgroundColor:['#166534','#16a34a','#d97706','#991b1b','#161410'],borderWidth:0}]
+  },options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'right',labels:{font:{size:10},boxWidth:10}}}}});
+}
+
+
+// = AP
+let cAP, cAPAging;
+function renderAP(){
+  const now = new Date();
+  const apEntries = LEDGER.filter(r=>r.account==='Accounts Payable - Supplier'||r.account==='Accounts Payable - Customer'||r.account==='Accounts Payable');
+
+  // Get all unique suppliers from PURCHASES entries
+  const supplierNames = [...new Set(
+    LEDGER.filter(r=>r.section==='PURCHASES'&&r.agent).map(r=>r.agent)
+  )].sort();
+  const hasUntagged = apEntries.some(r=>!r.agent);
+  if(hasUntagged && apEntries.length) supplierNames.push('Untagged');
+
+  // Populate supplier filter dropdown
+  const filterSel = document.getElementById('ap-filter-supplier');
+  if(filterSel){
+    const cur = filterSel.value;
+    filterSel.innerHTML = '<option value="">All Suppliers</option>' +
+      supplierNames.map(s=>`<option value="${s}">${s}</option>`).join('');
+    if(cur) filterSel.value = cur;
+  }
+  const filterSupplier = filterSel?.value||'all';
+
+  function getSupplierData(sup){
+    const isUntagged = sup==='Untagged';
+    const supEntries = apEntries.filter(r=>isUntagged?!r.agent:r.agent===sup);
+    const billed = R(supEntries.filter(r=>r.credit>0).reduce((s,r)=>s+r.credit,0));
+    const paid   = R(supEntries.filter(r=>r.debit>0).reduce((s,r)=>s+r.debit,0));
+    const outstanding = Math.max(0,R(billed-paid));
+    const invoices = apEntries.filter(r=>r.credit>0&&(isUntagged?!r.agent:r.agent===sup));
+    let b0=0,b30=0,b60=0,b90=0,b90p=0;
+    invoices.forEach(inv=>{
+      const days=Math.floor((now-new Date(inv.date+'T00:00'))/86400000);
+      const amt=inv.credit;
+      if(days<0)b0+=amt;
+      else if(days<31)b30+=amt;
+      else if(days<61)b60+=amt;
+      else if(days<91)b90+=amt;
+      else b90p+=amt;
+    });
+    return{sup,billed,paid,outstanding,b0:R(b0),b30:R(b30),b60:R(b60),b90:R(b90),b90p:R(b90p)};
+  }
+
+  const supData = supplierNames.length
+    ? supplierNames.map(getSupplierData).filter(s=>s.billed>0||s.outstanding>0)
+    : [];
+
+  const totalBilled = R(supData.reduce((s,c)=>s+c.billed,0));
+  const totalPaid   = R(supData.reduce((s,c)=>s+c.paid,0));
+  const totalOut    = R(supData.reduce((s,c)=>s+c.outstanding,0));
+  const payRate = totalBilled>0?R(totalPaid/totalBilled*100,1):0;
+
+  mkMetrics('ap-metrics',[
+    {l:'Total AP',v:P(totalBilled),c:'c-blue'},
+    {l:'Amount Paid',v:P(totalPaid),c:'c-green'},
+    {l:'Outstanding AP',v:P(totalOut),c:totalOut>0?'c-red':'c-green'},
+    {l:'Payment Rate',v:payRate+'%',ch:payRate>=90?'OK Good':'! Pending',cc:payRate>=90?'up':'dn'},
+  ]);
+
+  const statusBadge = out => out<=0?'<span class="badge b-collection">Paid</span>':'<span class="badge b-expense">Owing</span>';
+  const apTbl = document.getElementById('ap-table');
+  if(apTbl){
+    if(!supData.length){
+      apTbl.innerHTML='<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text3)">No AP entries yet. Tag suppliers on Purchases journal entries.</td></tr>';
+    } else {
+      apTbl.innerHTML = supData.map(s=>`<tr>
+        <td style="font-weight:600">${s.sup}</td>
+        <td class="num">${P(s.billed)}</td>
+        <td class="num" style="color:var(--green)">${P(s.paid)}</td>
+        <td class="num" style="color:${s.outstanding>0?'var(--red)':'var(--green)'};font-weight:700">${P(s.outstanding)}</td>
+        <td class="num">${s.b0>0?P(s.b0):'\u2014'}</td>
+        <td class="num">${s.b30>0?P(s.b30):'\u2014'}</td>
+        <td class="num">${s.b60>0?P(s.b60):'\u2014'}</td>
+        <td class="num">${s.b90>0?P(s.b90):'\u2014'}</td>
+        <td class="num">${s.b90p>0?P(s.b90p):'\u2014'}</td>
+        <td>${statusBadge(s.outstanding)}</td>
+      </tr>`).join('') +
+      `<tr class="tot"><td>TOTAL</td><td class="num">${P(totalBilled)}</td><td class="num">${P(totalPaid)}</td><td class="num">${P(totalOut)}</td><td colspan="5"></td><td></td></tr>`;
+    }
+  }
+
+  // Detail table
+  const detailEntries = apEntries.filter(r=>filterSupplier===''||r.agent===filterSupplier||(filterSupplier==='Untagged'&&!r.agent))
+    .sort((a,b)=>a.date.localeCompare(b.date));
+  let running=0;
+  const detailTbl = document.getElementById('ap-detail-table');
+  if(detailTbl){
+    detailTbl.innerHTML = detailEntries.length ? detailEntries.map(r=>{
+      running += R(r.credit-r.debit);
+      return`<tr>
+        <td>${r.date}</td>
+        <td>${r.agent||'<span style="color:var(--text3)">Untagged</span>'}</td>
+        <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.desc}</td>
+        <td style="font-size:11px;color:var(--text3)">${r.notes||'\u2014'}</td>
+        <td class="num" style="color:var(--red)">${r.credit>0?P(r.credit):'\u2014'}</td>
+        <td class="num" style="color:var(--green)">${r.debit>0?P(r.debit):'\u2014'}</td>
+        <td class="num" style="font-weight:600;color:${running>=0?'var(--red)':'var(--green)'}">${P(running)}</td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="7" style="text-align:center;padding:16px;color:var(--text3)">No entries for selected supplier.</td></tr>';
+  }
+
+  if(cAP)cAP.destroy();
+  const chartData = supData.filter(s=>s.outstanding>0);
+  cAP=new Chart(document.getElementById('ap-chart'),{type:'bar',data:{
+    labels:chartData.map(s=>s.sup),
+    datasets:[{label:'Outstanding',data:chartData.map(s=>s.outstanding),backgroundColor:'#1a56db',borderRadius:4}]
+  },options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{ticks:{callback:v=>'\u20B1'+(v>=1000?(v/1000).toFixed(0)+'K':v),font:{size:10}}},x:{ticks:{font:{size:10}}}}}});
+
+  if(cAPAging)cAPAging.destroy();
+  const agingTotals=[
+    supData.reduce((s,c)=>s+c.b0,0),
+    supData.reduce((s,c)=>s+c.b30,0),
+    supData.reduce((s,c)=>s+c.b60,0),
+    supData.reduce((s,c)=>s+c.b90,0),
+    supData.reduce((s,c)=>s+c.b90p,0),
+  ];
+  cAPAging=new Chart(document.getElementById('ap-aging-chart'),{type:'doughnut',data:{
+    labels:['Current','1-30d','31-60d','61-90d','90+d'],
+    datasets:[{data:agingTotals,backgroundColor:['#166534','#16a34a','#d97706','#991b1b','#161410'],borderWidth:0}]
+  },options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'right',labels:{font:{size:10},boxWidth:10}}}}});
+}
+
+
+// = JOURNAL
+function clearJL(){['jl-type','jl-acct','jl-srch'].forEach(id=>document.getElementById(id).value='');renderJournal();}
+function renderJournal(){
+  const f=document.getElementById('jl-from').value;const t=document.getElementById('jl-to').value;
+  const type=document.getElementById('jl-type').value;const acct=(document.getElementById('jl-acct').value||'').toLowerCase();const srch=(document.getElementById('jl-srch').value||'').toLowerCase();
+  let rows=[...LEDGER].filter(r=>{
+    if(r.date<f||r.date>t)return false;if(type&&r.section!==type)return false;
+    if(acct&&!r.account.toLowerCase().includes(acct))return false;if(srch&&!r.desc.toLowerCase().includes(srch))return false;return true;
+  }).sort((a,b)=>b.date.localeCompare(a.date));
+  const tDr=rows.reduce((s,r)=>s+r.debit,0),tCr=rows.reduce((s,r)=>s+r.credit,0);
+  document.getElementById('jl-info').innerHTML=`<strong>${rows.length}</strong> entries &nbsp;.&nbsp; Total debits: <strong>${P(tDr)}</strong> &nbsp;.&nbsp; Total credits: <strong>${P(tCr)}</strong> &nbsp;.&nbsp; Diff: <strong>${P(Math.abs(tDr-tCr))}</strong>`;
+  if(!rows.length){document.getElementById('jl-body').innerHTML=`<tr><td colspan="9" style="text-align:center;padding:40px;color:var(--text3);font-family:'IBM Plex Sans',sans-serif">No entries match your filters.</td></tr>`;return;}
+  let html='',lastKey='';
+  rows.forEach(r=>{
+    const k=r.date+'|'+r.desc;
+    if(k!==lastKey){
+      const postedInfo=r.postedBy?`&nbsp;<span style="font-size:9px;color:var(--text3);font-family:'IBM Plex Sans',sans-serif">Posted by ${r.postedBy}${r.postedAt?' . '+new Date(r.postedAt).toLocaleDateString('en-PH',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):''}</span>${r.editedBy?`&nbsp;<span style="font-size:9px;color:#f59e0b;font-family:'IBM Plex Sans',sans-serif">. Edited by ${r.editedBy}${r.editedAt?' '+new Date(r.editedAt).toLocaleDateString('en-PH',{month:'short',day:'numeric'}):''}</span>`:''}`:'';
+      html+=`<tr class="grp"><td colspan="9"> ${r.date} &nbsp;--&nbsp; ${r.desc}${r._base?'':'&nbsp;<span class="badge b-new">New</span>'}${r._txnId?'&nbsp;<span style="font-size:9px;color:var(--text3)">txn:'+r._txnId.slice(-6)+'</span>':''}${postedInfo}</td></tr>`;
+      lastKey=k;
+    }
+    const cl=classify(r.account);
+    const postedByCell=r.postedBy?`<td style="font-size:11px;color:var(--text3);font-family:'IBM Plex Sans',sans-serif;white-space:nowrap" title="${r.postedAt?'Posted: '+new Date(r.postedAt).toLocaleString('en-PH'):''}">${r.postedBy}</td>`:`<td style="color:var(--text3);font-size:11px">--</td>`;
+    html+=`<tr${r._base?'':' style="background:var(--gold-bg)"'}><td style="color:var(--text3);font-size:11px;font-family:'IBM Plex Sans',sans-serif">${r.date}</td><td style="padding-left:18px;color:var(--text2);font-family:'IBM Plex Sans',sans-serif;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.desc}</td><td style="font-family:'IBM Plex Sans',sans-serif">${r.account}</td><td><span class="badge" style="background:var(--surface2);color:var(--text2);font-size:9.5px">${cl.class}</span></td><td>${secBadge(r.section)}</td><td class="dr">${r.debit>0?P(r.debit):''}</td><td class="cr">${r.credit>0?P(r.credit):''}</td>${postedByCell}<td class="no-print" style="white-space:nowrap"><button class="icon-btn" onclick="openEdit(${r._id})" title="Edit">Edit</button> <button class="icon-btn del" onclick="confirmDel(${r._id})" title="Delete"></button></td></tr>`;
+  });
+  html+=`<tr class="tot"><td colspan="5">Totals</td><td class="num">${P(tDr)}</td><td class="num">${P(tCr)}</td><td></td><td></td></tr>`;
+  document.getElementById('jl-body').innerHTML=html;
+}
+
+// = CHART OF ACCOUNTS
+function renderCOA(){
+  const srch=(document.getElementById('coa-srch').value||'').toLowerCase();
+  const accts={};
+  LEDGER.forEach(r=>{if(!accts[r.account])accts[r.account]={a:r.account,dr:0,cr:0,cnt:0};accts[r.account].dr+=r.debit;accts[r.account].cr+=r.credit;accts[r.account].cnt++;});
+  const list=Object.values(accts).filter(a=>!srch||a.a.toLowerCase().includes(srch));
+  // Group by classification
+  const groups={};
+  list.forEach(a=>{const cl=classify(a.a).class;if(!groups[cl])groups[cl]=[];groups[cl].push(a);});
+  const ORDER=['Asset','Liability','Equity','Revenue','COGS','Expense','Contra','\u2014'];
+  let html='';
+  ORDER.forEach(g=>{
+    if(!groups[g])return;
+    html+=`<div class="coa-sect-hd">${g}</div>`;
+    groups[g].sort((a,b)=>a.a.localeCompare(b.a)).forEach(a=>{
+      const bal=R(a.dr-a.cr);
+      html+=`<div class="coa-acct${selCOA===a.a?' active':''}" onclick="showCOADetail('${a.a.replace(/'/g,"\\'")}')"><div><div class="coa-name">${a.a}</div><div style="font-size:10px;color:inherit;opacity:.6;margin-top:1px">${a.cnt} entries</div></div><div class="coa-bal">${P(Math.abs(bal))}</div></div>`;
+    });
+  });
+  document.getElementById('coa-list').innerHTML=html;
+  if(selCOA)showCOADetail(selCOA);
+}
+function showCOADetail(acct){
+  selCOA=acct;
+  document.querySelectorAll('.coa-acct').forEach(el=>el.classList.remove('active'));
+  document.querySelectorAll('.coa-acct').forEach(el=>{if(el.querySelector('.coa-name')?.textContent===acct)el.classList.add('active');});
+  const rows=LEDGER.filter(r=>r.account===acct).sort((a,b)=>a.date.localeCompare(b.date));
+  let run=0;const tDr=rows.reduce((s,r)=>s+r.debit,0),tCr=rows.reduce((s,r)=>s+r.credit,0),net=tDr-tCr;
+  const cl=classify(acct);
+  document.getElementById('coa-detail').innerHTML=`<div class="card">
+    <div class="card-hd">
+      <div><div class="card-title">Account Ledger</div><div style="font-size:15px;font-weight:700;margin-top:2px">${acct}</div></div>
+      <div style="text-align:right;font-size:12px;color:var(--text3)">
+        <div>${cl.class} . ${cl.sub}</div><div style="margin-top:3px">${rows.length} entries &nbsp;|&nbsp; Net: <strong style="color:${net>=0?'var(--accent)':'var(--red)'};">${P(net)}</strong></div>
+      </div>
+    </div>
+    <div class="tw" style="max-height:480px;overflow-y:auto"><table><thead><tr><th>Date</th><th>Description</th><th>Type</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Balance</th><th class="no-print">Act</th></tr></thead><tbody>
+    ${rows.map(r=>{run+=r.debit-r.credit;return`<tr${r._base?'':' style="background:var(--gold-bg)"'}><td style="font-family:'IBM Plex Sans',sans-serif;font-size:11.5px">${r.date}</td><td style="font-family:'IBM Plex Sans',sans-serif;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.desc}</td><td>${secBadge(r.section)}</td><td class="dr">${r.debit>0?P(r.debit):''}</td><td class="cr">${r.credit>0?P(r.credit):''}</td><td class="num" style="font-weight:500;color:${run>=0?'var(--accent)':'var(--red)'}">${P(run)}</td><td class="no-print" style="white-space:nowrap"><button class="icon-btn" onclick="openEdit(${r._id})">Edit</button> <button class="icon-btn del" onclick="confirmDel(${r._id})"></button></td></tr>`;}).join('')}
+    <tr class="tot"><td colspan="3">Totals</td><td class="num">${P(tDr)}</td><td class="num">${P(tCr)}</td><td class="num">${P(net)}</td><td></td></tr>
+    </tbody></table></div></div>`;
+}
+
+// = JOURNAL ENTRY FORM (multi-line)
+
+// Track lines in the current JE being built
+let JE_LINES = []; // [{account, debit, credit, qty, notes}]
+let JE_ACCT_LIST = [];
+
+function getAccountList(){
+  const known = Object.keys(CLASSIFICATIONS).sort();
+  const inLedger = [...new Set(LEDGER.map(r=>r.account))].sort();
+  return [...new Set([...known,...inLedger])].sort();
+}
+
+function populateAccountSelect(){
+  // Legacy shim - no longer needed but keep for compat
+  JE_ACCT_LIST = getAccountList();
+}
+
+function buildAcctOptions(){
+  return JE_ACCT_LIST.map(a=>`<option value="${a}">${a}</option>`).join('');
+}
+
+function addJELine(acct='',dr='',cr='',qty='',notes=''){
+  const idx = JE_LINES.length;
+  JE_LINES.push({account:acct,debit:dr,credit:cr,qty:qty,notes:notes});
+  renderJELines();
+  // Focus the last account select
+  setTimeout(()=>{
+    const rows = document.querySelectorAll('.je-line-row');
+    if(rows.length) rows[rows.length-1].querySelector('select')?.focus();
+  },50);
+}
+
+function removeJELine(idx){
+  JE_LINES.splice(idx,1);
+  renderJELines();
+}
+
+function updateJELine(idx, field, value){
+  JE_LINES[idx][field] = value;
+  updateJETotals();
+}
+
+function renderJELines(){
+  JE_ACCT_LIST = getAccountList();
+  const opts = buildAcctOptions();
+  const body = document.getElementById('je-lines-body');
+  if(!body) return;
+  body.innerHTML = JE_LINES.map((line,i)=>`
+    <div class="je-line-row">
+      <select onchange="updateJELine(${i},'account',this.value)" style="font-size:12px">${opts.replace(`value="${line.account}"`,`value="${line.account}" selected`)}</select>
+      <input type="number" class="je-qty" value="${line.qty||''}" placeholder="\u2014" step="0.01" min="0" onchange="updateJELine(${i},'qty',this.value)" title="Qty (cartons)">
+      <input type="number" class="dr-input" value="${line.debit||''}" placeholder="0.00" step="0.01" min="0" oninput="updateJELine(${i},'debit',this.value);updateJETotals()" title="Debit amount">
+      <input type="number" class="cr-input" value="${line.credit||''}" placeholder="0.00" step="0.01" min="0" oninput="updateJELine(${i},'credit',this.value);updateJETotals()" title="Credit amount">
+      <input type="text" value="${line.notes||''}" placeholder="Notes" onchange="updateJELine(${i},'notes',this.value)">
+      <button class="icon-btn del" onclick="removeJELine(${i})" title="Remove line" style="justify-self:center">x</button>
+    </div>`).join('');
+  updateJETotals();
+}
+
+
+</script>

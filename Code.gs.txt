@@ -1,0 +1,421 @@
+// =
+// FINANCE HUB -- Google Apps Script Web App (v2)
+// =
+// SETUP:
+// 1. Open your Google Sheet -> Extensions -> Apps Script
+// 2. Create two files: Code.gs (this file) and Index.html
+// 3. Deploy -> New Deployment -> Web app
+//    Execute as: Me | Who has access: Anyone
+// 4. Copy the /exec URL -- that IS your app URL
+// 5. Share that URL with all users
+// =
+
+const SHEET_ENTRIES  = 'Entries';
+const SHEET_SETTINGS = 'Settings';
+const SHEET_CLASS    = 'Classifications';
+const SHEET_AGENTS   = 'Agents';
+const SHEET_RECON    = 'BankRecon';
+const SHEET_USERS    = 'Users';
+const SHEET_LOG      = 'SyncLog';
+const SHEET_LICENSES = 'Licenses';
+const DRIVE_FOLDER   = 'FinanceHub_Attachments';
+
+// = Serve the web app =
+function doGet(e) {
+  const action = e && e.parameter && e.parameter.action;
+  if (action) return handleAction(e);
+  return HtmlService.createTemplateFromFile('Index')
+    .evaluate()
+    .setTitle('Finance Hub')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
+    .addMetaTag('viewport','width=device-width,initial-scale=1');
+}
+
+// Required for <?!= include() ?> tags in HTML templates
+function include(filename) {
+  return HtmlService.createHtmlOutputFromFile(filename).getContent();
+}
+
+function doPost(e) { return handleAction(e); }
+
+function handleAction(e) {
+  try {
+    const p = e.parameter || {};
+    const action = p.action || '';
+
+    if (action === 'ping') return j({ ok:true, ts:new Date().toISOString() });
+
+    if (action === 'loadAll') return j({ ok:true, data:{
+      entries: loadEntries(),
+      settings: loadSettings(),
+      classifications: loadClassifications(),
+      agents: loadAgents(),
+      recon: loadRecon(),
+      users: loadUsers(),
+    }});
+
+    if (action === 'save') {
+      const body = JSON.parse(p.payload || '{}');
+      const user = body.user || 'anonymous';
+      if (body.entries       !== undefined) saveEntries(body.entries, user, body.append===true);
+      if (body.settings      !== undefined) saveSettings(body.settings, user);
+      if (body.classifications!== undefined) saveClassifications(body.classifications, user);
+      if (body.agents        !== undefined) saveAgents(body.agents, user, body.agentsAppend===true);
+      if (body.recon         !== undefined) saveRecon(body.recon, user);
+      if (body.users         !== undefined) saveUsers(body.users, user);
+      logAction(user,'save',Object.keys(body).filter(k=>k!=='user').join(', '));
+      return j({ ok:true });
+    }
+
+    if (action === 'verifyPin') {
+      const body = JSON.parse(p.payload || '{}');
+      return j(verifyPin(body.username, body.pin));
+    }
+
+    if (action === 'uploadAttachment') {
+      const body = JSON.parse(p.payload || '{}');
+      return j(saveAttachment(body));
+    }
+
+    if (action === 'getAttachments') {
+      const txnId = p.txnId || '';
+      return j({ ok:true, files: getAttachments(txnId) });
+    }
+
+    if (action === 'deleteAttachment') {
+      const body = JSON.parse(p.payload || '{}');
+      return j(deleteAttachment(body.fileId));
+    }
+
+    if (action === 'verifyKey') {
+      return j(verifyKey(JSON.parse(p.payload||'{}')));
+    }
+
+    return j({ ok:false, error:'Unknown action: '+action });
+  } catch(err) {
+    return j({ ok:false, error: err.message });
+  }
+}
+
+function j(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+// = Sheet helper =
+function getSheet(name) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    const configs = {
+      [SHEET_ENTRIES]:  { h:['_id','_txnId','date','desc','account','section','debit','credit','qty','notes','agent','attachments','_base','savedBy','savedAt'], bg:'#1a56db' },
+      [SHEET_SETTINGS]: { h:['key','value','updatedBy','updatedAt'], bg:'#166534' },
+      [SHEET_CLASS]:    { h:['account','class','sub','normal','updatedBy','updatedAt'], bg:'#92400e' },
+      [SHEET_AGENTS]:   { h:['id','name','type','contact','email','ref','notes','updatedBy','updatedAt'], bg:'#6d28d9' },
+      [SHEET_RECON]:    { h:['id','acct','date','desc','deposit','withdrawal','savedBy','savedAt'], bg:'#0f766e' },
+      [SHEET_USERS]:    { h:['username','displayName','pin','role','active','updatedBy','updatedAt'], bg:'#1e293b' },
+      [SHEET_LOG]:      { h:['timestamp','user','action','details'], bg:'#334155' },
+    };
+    const cfg = configs[name];
+    if (cfg) {
+      sh.appendRow(cfg.h);
+      sh.setFrozenRows(1);
+      sh.getRange('1:1').setFontWeight('bold').setBackground(cfg.bg).setFontColor('#ffffff');
+    }
+  }
+  return sh;
+}
+
+function logAction(user, action, details) {
+  try { getSheet(SHEET_LOG).appendRow([new Date().toISOString(), user||'?', action, details||'']); } catch(e){}
+}
+
+// = Entries =
+function loadEntries() {
+  const sh = getSheet(SHEET_ENTRIES);
+  const data = sh.getDataRange().getValues();
+  if (data.length <= 1) return [];
+  const h = data[0];
+  return data.slice(1).map(row => {
+    const o = {}; h.forEach((k,i) => o[k] = row[i]);
+    o._base  = String(o._base).toUpperCase()==='TRUE';
+    o.debit  = parseFloat(o.debit)||0;
+    o.credit = parseFloat(o.credit)||0;
+    o.qty    = parseFloat(o.qty)||0;
+    // Normalize date: Google Sheets may return Date objects or ISO strings
+    if(o.date instanceof Date) o.date = Utilities.formatDate(o.date, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    else if(o.date && String(o.date).length > 10) o.date = String(o.date).slice(0,10);
+    try { o.attachments = o.attachments ? JSON.parse(o.attachments) : []; } catch(e){ o.attachments=[]; }
+    return o;
+  });
+}
+
+function saveEntries(entries, user, append) {
+  const sh = getSheet(SHEET_ENTRIES);
+  if (!append && sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).clearContent();
+  if (!entries || !entries.length) return;
+  const now = new Date().toISOString();
+  const rows = entries.map(r => [
+    r._id||'', r._txnId||'', r.date||'', r.desc||'', r.account||'', r.section||'',
+    r.debit||0, r.credit||0, r.qty||0, r.notes||'', r.agent||'',
+    JSON.stringify(r.attachments||[]),
+    r._base?'TRUE':'FALSE', user, now
+  ]);
+  sh.getRange(sh.getLastRow()+1, 1, rows.length, rows[0].length).setValues(rows);
+}
+
+// = Settings =
+function loadSettings() {
+  const sh = getSheet(SHEET_SETTINGS);
+  const data = sh.getDataRange().getValues();
+  if (data.length <= 1) return {};
+  const r = {}; data.slice(1).forEach(row => { if(row[0]) r[row[0]]=row[1]; });
+  return r;
+}
+
+function saveSettings(settings, user) {
+  const sh = getSheet(SHEET_SETTINGS);
+  if (sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,4).clearContent();
+  const safe = {...settings}; delete safe.logo;
+  const now = new Date().toISOString();
+  const rows = Object.entries(safe).map(([k,v]) => [k, v===null?'':String(v), user, now]);
+  if (rows.length) sh.getRange(2,1,rows.length,4).setValues(rows);
+}
+
+// = Classifications =
+function loadClassifications() {
+  const sh = getSheet(SHEET_CLASS);
+  const data = sh.getDataRange().getValues();
+  if (data.length <= 1) return {};
+  const r = {}; data.slice(1).forEach(row => { if(row[0]) r[row[0]]={class:row[1],sub:row[2],normal:row[3]}; });
+  return r;
+}
+
+function saveClassifications(cls, user) {
+  const sh = getSheet(SHEET_CLASS);
+  if (sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,6).clearContent();
+  const now = new Date().toISOString();
+  const rows = Object.entries(cls).map(([a,v]) => [a,v.class||'',v.sub||'',v.normal||'',user,now]);
+  if (rows.length) sh.getRange(2,1,rows.length,6).setValues(rows);
+}
+
+// = Agents =
+function loadAgents() {
+  const sh = getSheet(SHEET_AGENTS);
+  const data = sh.getDataRange().getValues();
+  if (data.length <= 1) return [];
+  const h = data[0];
+  return data.slice(1).map(row => { const o={}; h.forEach((k,i)=>o[k]=row[i]); return o; });
+}
+
+function saveAgents(agents, user, append) {
+  const sh = getSheet(SHEET_AGENTS);
+  if (!append && sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).clearContent();
+  if (!agents || !agents.length) return;
+  const now = new Date().toISOString();
+  const rows = agents.map(a => [a.id||'',a.name||'',a.type||'',a.contact||'',a.email||'',a.ref||'',a.notes||'',user,now]);
+  sh.getRange(sh.getLastRow()+1,1,rows.length,rows[0].length).setValues(rows);
+}
+
+// = Bank Recon =
+function loadRecon() {
+  const sh = getSheet(SHEET_RECON);
+  const data = sh.getDataRange().getValues();
+  if (data.length <= 1) return [];
+  const h = data[0];
+  return data.slice(1).map(row => {
+    const o={}; h.forEach((k,i)=>o[k]=row[i]);
+    o.deposit=parseFloat(o.deposit)||0; o.withdrawal=parseFloat(o.withdrawal)||0;
+    if(o.date instanceof Date) o.date = Utilities.formatDate(o.date, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    else if(o.date && String(o.date).length > 10) o.date = String(o.date).slice(0,10);
+    return o;
+  });
+}
+
+function saveRecon(recon, user) {
+  const sh = getSheet(SHEET_RECON);
+  if (sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).clearContent();
+  if (!recon || !recon.length) return;
+  const clean = recon.filter(s => {
+    const d=(s.desc||s.description||'').toLowerCase().trim();
+    return d!=='initial deposit'&&d!=='initialdeposit'&&d!=='initial balance';
+  });
+  if (!clean.length) return;
+  const now = new Date().toISOString();
+  const rows = clean.map(s=>[s.id||'',s.acct||'',s.date||'',s.desc||s.description||'',s.deposit||0,s.withdrawal||0,user,now]);
+  sh.getRange(2,1,rows.length,rows[0].length).setValues(rows);
+}
+
+// = Users / Auth =
+function loadUsers() {
+  const sh = getSheet(SHEET_USERS);
+  const data = sh.getDataRange().getValues();
+  if (data.length <= 1) return [];
+  const h = data[0];
+  return data.slice(1).map(row => {
+    const o={}; h.forEach((k,i)=>o[k]=row[i]);
+    o.active = String(o.active).toUpperCase()==='TRUE';
+    return o;
+  });
+}
+
+function saveUsers(users, savedBy) {
+  const sh = getSheet(SHEET_USERS);
+  if (sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).clearContent();
+  if (!users || !users.length) return;
+  const now = new Date().toISOString();
+  const rows = users.map(u=>[u.username||'',u.displayName||'',u.pin||'',u.role||'user',u.active!==false?'TRUE':'FALSE',savedBy||'',now]);
+  sh.getRange(2,1,rows.length,rows[0].length).setValues(rows);
+}
+
+function verifyPin(username, pin) {
+  const users = loadUsers();
+  if (!users.length) {
+    // First time -- auto-create admin
+    return { ok:true, granted:true, role:'admin', displayName:'Admin', firstRun:true };
+  }
+  const u = users.find(u => String(u.username).toLowerCase()===String(username).toLowerCase() && String(u.pin)===String(pin) && u.active!==false);
+  if (u) {
+    logAction(u.username,'login','');
+    return { ok:true, granted:true, role:u.role||'user', displayName:u.displayName||u.username };
+  }
+  return { ok:true, granted:false, reason:'Invalid username or PIN.' };
+}
+
+// = Drive Attachments =
+function getDriveFolder() {
+  const folders = DriveApp.getFoldersByName(DRIVE_FOLDER);
+  if (folders.hasNext()) return folders.next();
+  return DriveApp.createFolder(DRIVE_FOLDER);
+}
+
+function saveAttachment(body) {
+  try {
+    const { txnId, fileName, mimeType, base64Data } = body;
+    if (!txnId || !fileName || !base64Data) return { ok:false, error:'Missing fields' };
+    const blob = Utilities.newBlob(Utilities.base64Decode(base64Data), mimeType||'application/octet-stream', fileName);
+    const folder = getDriveFolder();
+    // Create subfolder per txnId
+    let sub;
+    const subs = folder.getFoldersByName(txnId);
+    sub = subs.hasNext() ? subs.next() : folder.createFolder(txnId);
+    const file = sub.createFile(blob);
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    return { ok:true, fileId:file.getId(), fileName:file.getName(), url:'https://drive.google.com/file/d/'+file.getId()+'/view' };
+  } catch(err) {
+    return { ok:false, error:err.message };
+  }
+}
+
+function getAttachments(txnId) {
+  try {
+    const folder = getDriveFolder();
+    const subs = folder.getFoldersByName(txnId);
+    if (!subs.hasNext()) return [];
+    const sub = subs.next();
+    const files = sub.getFiles();
+    const result = [];
+    while (files.hasNext()) {
+      const f = files.next();
+      result.push({ fileId:f.getId(), fileName:f.getName(), url:'https://drive.google.com/file/d/'+f.getId()+'/view', mimeType:f.getMimeType() });
+    }
+    return result;
+  } catch(err) { return []; }
+}
+
+function deleteAttachment(fileId) {
+  try {
+    DriveApp.getFileById(fileId).setTrashed(true);
+    return { ok:true };
+  } catch(err) { return { ok:false, error:err.message }; }
+}
+
+// = License key (legacy support) =
+function verifyKey(payload) {
+  try {
+    const { licenseKey, email } = payload;
+    if (!licenseKey || !email) return { ok:false, granted:false, reason:'Missing key or email.' };
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sh = ss.getSheetByName(SHEET_LICENSES);
+    if (!sh) return { ok:false, granted:false, reason:'No license sheet.' };
+    const data = sh.getDataRange().getValues();
+    const h = data[0];
+    const ki=h.indexOf('licenseKey'), ni=h.indexOf('clientName'), ei=h.indexOf('allowedEmails'), ai=h.indexOf('active'), xi=h.indexOf('expiresDate');
+    const cleanKey=licenseKey.trim().toUpperCase(), cleanEmail=email.trim().toLowerCase(), today=new Date();
+    for (let i=1;i<data.length;i++) {
+      const row=data[i];
+      if (String(row[ki]||'').trim().toUpperCase()!==cleanKey) continue;
+      if (String(row[ai]||'').toUpperCase()!=='TRUE') return {ok:true,granted:false,reason:'License inactive.'};
+      if (xi>=0&&row[xi]&&new Date(row[xi])<today) return {ok:true,granted:false,reason:'License expired.'};
+      const allowed=String(row[ei]||'');
+      if (allowed.trim()==='*'||allowed.split(',').map(e=>e.trim().toLowerCase()).includes(cleanEmail)) {
+        logAction(email,'login','Key:'+cleanKey);
+        return {ok:true,granted:true,clientName:String(row[ni]||'')};
+      }
+      return {ok:true,granted:false,reason:'Email not authorized.'};
+    }
+    return {ok:true,granted:false,reason:'Key not found.'};
+  } catch(err) { return {ok:false,granted:false,reason:err.message}; }
+}
+
+// =
+// CLIENT-CALLABLE FUNCTIONS (called via google.script.run)
+// These are the only functions the HTML can call directly.
+// =
+
+function clientLoadAll() {
+  try {
+    var entries=[],settings={},classifications={},agents=[],recon=[],users=[];
+    try{entries=loadEntries();}catch(e){Logger.log('loadEntries error: '+e);entries=[];}
+    try{settings=loadSettings();}catch(e){Logger.log('loadSettings error: '+e);settings={};}
+    try{classifications=loadClassifications();}catch(e){Logger.log('loadClassifications error: '+e);classifications={};}
+    try{agents=loadAgents();}catch(e){Logger.log('loadAgents error: '+e);agents=[];}
+    try{recon=loadRecon();}catch(e){Logger.log('loadRecon error: '+e);recon=[];}
+    try{users=loadUsers();}catch(e){Logger.log('loadUsers error: '+e);users=[];}
+    // Return as JSON string to avoid google.script.run serialization issues
+    return JSON.stringify({ ok:true, data:{ entries:entries, settings:settings, classifications:classifications, agents:agents, recon:recon, users:users }});
+  } catch(err) {
+    Logger.log('clientLoadAll fatal error: '+err);
+    return JSON.stringify({ ok:false, error:String(err) });
+  }
+}
+
+function clientSave(payload) {
+  try {
+    const body = JSON.parse(payload);
+    const user = body.user || 'anonymous';
+    if (body.entries        !== undefined) saveEntries(body.entries, user, body.append===true);
+    if (body.settings       !== undefined) saveSettings(body.settings, user);
+    if (body.classifications!== undefined) saveClassifications(body.classifications, user);
+    if (body.agents         !== undefined) saveAgents(body.agents, user, body.agentsAppend===true);
+    if (body.recon          !== undefined) saveRecon(body.recon, user);
+    if (body.users          !== undefined) saveUsers(body.users, user);
+    logAction(user, 'save', Object.keys(body).filter(k=>k!=='user').join(', '));
+    return { ok:true };
+  } catch(err) { return { ok:false, error:err.message }; }
+}
+
+function clientVerifyPin(username, pin) {
+  try { return verifyPin(username, pin); }
+  catch(err) { return { ok:false, granted:false, reason:err.message }; }
+}
+
+function clientUploadAttachment(txnId, fileName, mimeType, base64Data) {
+  try { return saveAttachment({ txnId, fileName, mimeType, base64Data }); }
+  catch(err) { return { ok:false, error:err.message }; }
+}
+
+function clientGetAttachments(txnId) {
+  try { return { ok:true, files: getAttachments(txnId) }; }
+  catch(err) { return { ok:false, files:[], error:err.message }; }
+}
+
+function clientDeleteAttachment(fileId) {
+  try { return deleteAttachment(fileId); }
+  catch(err) { return { ok:false, error:err.message }; }
+}
+
+function clientPing() {
+  return { ok:true, ts:new Date().toISOString() };
+}

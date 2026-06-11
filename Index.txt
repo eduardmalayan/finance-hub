@@ -1,0 +1,1239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Finance Hub - Company Dashboard</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<?!= include('Stylesheet') ?>
+</head>
+<body>
+
+<!-- === LOCK SCREEN === -->
+<div id="lock-screen" style="display:none;position:fixed;inset:0;z-index:99999;background:#0f172a;display:flex;align-items:center;justify-content:center;flex-direction:column;font-family:'IBM Plex Sans',sans-serif">
+  <div style="background:#1e293b;border:1px solid #334155;border-radius:16px;padding:40px 48px;max-width:400px;width:90%;text-align:center;box-shadow:0 25px 60px rgba(0,0,0,.5)">
+    <div style="width:64px;height:64px;background:linear-gradient(135deg,#3b82f6,#1d4ed8);border-radius:14px;display:flex;align-items:center;justify-content:center;font-size:28px;margin:0 auto 20px">🔒</div>
+    <h2 style="color:#f1f5f9;font-size:22px;font-weight:700;margin:0 0 6px">Finance Hub</h2>
+    <p style="color:#94a3b8;font-size:13px;margin:0 0 24px">Enter your username and PIN to continue.</p>
+
+    <div style="text-align:left;margin-bottom:12px">
+      <label style="color:#64748b;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;display:block;margin-bottom:5px">Username</label>
+      <input type="text" id="lock-username" placeholder="e.g. Juan"
+        style="width:100%;box-sizing:border-box;padding:11px 14px;background:#0f172a;border:1px solid #334155;border-radius:8px;color:#f1f5f9;font-size:13px;font-family:inherit;outline:none;transition:border .15s"
+        onfocus="this.style.borderColor='#3b82f6'" onblur="this.style.borderColor='#334155'"
+        onkeydown="if(event.key==='Enter')document.getElementById('lock-pin').focus()">
+    </div>
+    <div style="text-align:left;margin-bottom:20px">
+      <label style="color:#64748b;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;display:block;margin-bottom:5px">PIN</label>
+      <input type="password" id="lock-pin" placeholder="******" maxlength="12"
+        style="width:100%;box-sizing:border-box;padding:11px 14px;background:#0f172a;border:1px solid #334155;border-radius:8px;color:#f1f5f9;font-size:18px;letter-spacing:4px;font-family:'IBM Plex Mono',monospace;outline:none;transition:border .15s"
+        onfocus="this.style.borderColor='#3b82f6'" onblur="this.style.borderColor='#334155'"
+        onkeydown="if(event.key==='Enter')pinLogin()">
+    </div>
+    <button onclick="pinLogin()" id="lock-login-btn"
+      style="width:100%;padding:13px;background:#3b82f6;color:#fff;border:none;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;transition:background .2s"
+      onmouseover="this.style.background='#2563eb'" onmouseout="this.style.background='#3b82f6'">
+      Sign In ?
+    </button>
+    <p id="lock-error" style="color:#f87171;font-size:12.5px;margin-top:12px;min-height:18px"></p>
+  </div>
+  <p style="color:#334155;font-size:11px;margin-top:20px">Finance Hub - Secured</p>
+</div>
+
+<!-- === MAIN APP (hidden until authenticated) === -->
+<div id="app-root" style="display:contents">
+
+<!-- === SIDEBAR === -->
+<aside class="sb" id="sidebar">
+  <div class="sb-brand">
+    <div id="sb-logo-wrap" style="background:#0a0a0a;padding:10px 14px 6px;text-align:center">
+      <div id="sb-logo-img-wrap" style="display:none">
+        <img id="logo-img" alt="Logo" style="width:100%;max-width:176px;height:72px;object-fit:contain;display:block;margin:0 auto">
+      </div>
+      <div id="sb-logo-text" style="width:48px;height:48px;background:var(--accent);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:700;color:#fff;margin:0 auto">MC</div>
+    </div>
+    <div style="padding:7px 14px 10px">
+      <div class="sb-co" id="sb-co-name">My Company</div>
+      <div class="sb-sub" id="sb-co-sub">Finance Hub</div>
+      <div class="sb-live">Live</div>
+    </div>
+  </div>
+  <nav class="sb-nav">
+    <div class="sb-lbl">Overview</div>
+    <button class="sb-item active" onclick="nav('dashboard',this)"><i class="ic">📊</i> Dashboard</button>
+    <div class="sb-lbl">Financial Reports</div>
+    <button class="sb-item" onclick="nav('pl',this)"><i class="ic">📈</i> Profit & Loss</button>
+    <button class="sb-item" onclick="nav('bs',this)"><i class="ic">⚖️</i> Balance Sheet</button>
+    <button class="sb-item" onclick="nav('cf',this)"><i class="ic">💧</i> Cash Flow</button>
+    <button class="sb-item" onclick="nav('sce',this)"><i class="ic">📑</i> Changes in Equity</button>
+    <button class="sb-item" onclick="nav('tb',this)"><i class="ic">📋</i> Trial Balance</button>
+    <button class="sb-item" onclick="nav('vat',this)"><i class="ic">🧾</i> VAT Summary</button>
+    <button class="sb-item" onclick="nav('ar',this)"><i class="ic">📥</i> AR Aging</button>
+    <button class="sb-item" onclick="nav('ap',this)"><i class="ic">📤</i> AP Aging</button>
+    <button class="sb-item" onclick="nav('recon',this)"><i class="ic">🏦</i> Bank Reconciliation</button>
+    <div class="sb-lbl">Sales & Inventory</div>
+    <button class="sb-item" onclick="nav('sales',this)"><i class="ic">🛒</i> Sales Report</button>
+    <button class="sb-item" onclick="nav('agents',this)"><i class="ic">👥</i> Agents / Partners</button>
+    <button class="sb-item" onclick="nav('inventory',this)"><i class="ic">📦</i> Inventory</button>
+    <div class="sb-lbl">Ledger</div>
+    <button class="sb-item" onclick="nav('journal',this)"><i class="ic">📒</i> Journal Entries</button>
+    <button class="sb-item" onclick="nav('coa',this)"><i class="ic">🗂</i> Chart of Accounts</button>
+    <div class="sb-lbl">Data Entry</div>
+    <button class="sb-item" onclick="nav('add',this)"><i class="ic">✏️</i> Add / Edit Entry</button>
+    <button class="sb-item" onclick="nav('import',this)"><i class="ic">📂</i> Import / Scan</button>
+    <button class="sb-item" onclick="nav('export',this)"><i class="ic">⬇️</i> Export</button>
+    <div class="sb-lbl">Settings</div>
+    <button class="sb-item" onclick="nav('classifier',this)"><i class="ic">🏷</i> Account Classifier</button>
+    <button class="sb-item" onclick="nav('settings',this)"><i class="ic">⚙️</i> Settings</button>
+  </nav>
+  <div class="sb-foot">
+    <div id="sf-total">0 entries in ledger</div>
+    <div id="sf-new">0 new entries added</div>
+    <div id="sf-saved" style="color:rgba(255,255,255,.35)"></div>
+  </div>
+</aside>
+
+<!-- === TOPBAR === -->
+<header class="topbar">
+  <div class="topbar-left">
+    <div class="topbar-title" id="tb-title">Dashboard</div>
+    <div class="topbar-sub" id="tb-sub">Finance Hub</div>
+  </div>
+  <div class="topbar-right no-print">
+    <button class="tb-btn" onclick="window.print()">🖨 Print</button>
+    <button class="tb-btn" onclick="quickExport()">⬇ Export</button>
+  </div>
+</header>
+
+<!-- === MAIN === -->
+<main class="main">
+
+<!-- ================================== DASHBOARD -->
+<div id="page-dashboard" class="page active">
+  <div class="ph">
+    <div class="ph-l"><h1>Dashboard</h1><p id="dash-range-label">Year-to-date performance</p></div>
+    <div class="ph-r">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <label style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.06em">From</label>
+        <input type="date" id="dash-from" value="2026-01-01" onchange="renderDash()" style="font-size:12px;padding:5px 8px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+        <span style="color:var(--text3)">?</span>
+        <label style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.06em">To</label>
+        <input type="date" id="dash-to" value="2026-04-30" onchange="renderDash()" style="font-size:12px;padding:5px 8px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+      </div>
+    </div>
+  </div>
+  <div class="metrics" id="dash-metrics"></div>
+  <div class="g2">
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">Revenue vs COGS vs Gross Profit</div>
+        <div style="display:flex;gap:10px;font-size:11px;color:var(--text3)">
+          <span style="display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;background:var(--accent);border-radius:2px;display:inline-block"></span>Revenue</span>
+          <span style="display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;background:var(--red);border-radius:2px;display:inline-block"></span>COGS</span>
+          <span style="display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;background:var(--green-mid);border-radius:2px;display:inline-block"></span>GP</span>
+        </div>
+      </div>
+      <div style="position:relative;height:220px"><canvas id="dash-bar"></canvas></div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><div class="card-title">Opex Breakdown</div><div id="dash-pie-leg" style="display:flex;gap:8px;flex-wrap:wrap;font-size:10.5px;color:var(--text3)"></div></div>
+      <div style="position:relative;height:220px"><canvas id="dash-pie"></canvas></div>
+    </div>
+  </div>
+  <div class="g2">
+    <div class="card">
+      <div class="card-hd"><div class="card-title">Net Profit Trend</div></div>
+      <div style="position:relative;height:170px"><canvas id="dash-line"></canvas></div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><div class="card-title">Financial Ratios</div></div>
+      <table style="font-family:'IBM Plex Sans',sans-serif"><thead><tr><th>Ratio</th><th class="num">Value</th><th>Signal</th></tr></thead><tbody id="dash-ratios"></tbody></table>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-hd">
+      <div class="card-title">Recent Transactions</div>
+      <button class="btn btn-sm" onclick="nav('journal',document.querySelector('.sb-item:nth-of-type(10)'))">View all ?</button>
+    </div>
+    <div class="tw"><table><thead><tr><th>Date</th><th>Description</th><th>Account</th><th>Type</th><th class="num">Debit (?)</th><th class="num">Credit (?)</th><th class="no-print">Act</th></tr></thead><tbody id="dash-recent"></tbody></table></div>
+  </div>
+</div>
+
+<!-- ================================== P&L -->
+<div id="page-pl" class="page">
+  <div class="ph"><div class="ph-l"><h1>Profit & Loss</h1><p>Choose any period -- recalculates from raw ledger</p></div>
+    <div class="ph-r no-print"><button class="btn" onclick="xls('pl')">⬇ Excel</button><button class="btn" onclick="window.print()">🖨 Print</button></div></div>
+  <div class="period-bar">
+    <div class="ptabs" id="pl-tabs">
+      <button class="ptab active" onclick="setPLP('monthly',this)">Monthly</button>
+      <button class="ptab" onclick="setPLP('quarterly',this)">Quarterly</button>
+      <button class="ptab" onclick="setPLP('annual',this)">Annual</button>
+      <button class="ptab" onclick="setPLP('custom',this)">Custom</button>
+    </div>
+    <div id="pl-selectors"></div>
+    <div class="pbadge" id="pl-badge" style="display:none">📅 <span id="pl-badge-txt"></span></div>
+  </div>
+  <div class="metrics" id="pl-metrics"></div>
+  <div class="g2">
+    <div class="card"><div class="card-hd"><div class="card-title">Income Statement</div></div>
+      <table style="font-family:'IBM Plex Sans',sans-serif"><thead><tr><th>Line Item</th><th class="num">Amount (?)</th></tr></thead><tbody id="pl-stmt"></tbody></table>
+    </div>
+    <div class="card"><div class="card-hd"><div class="card-title">Operating Expenses Detail</div></div>
+      <table style="font-family:'IBM Plex Sans',sans-serif"><thead><tr><th>Category</th><th class="num">Amount (?)</th><th class="num">%</th></tr></thead><tbody id="pl-opex"></tbody></table>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-hd"><div class="card-title">Monthly P&L Trend</div>
+      <div style="display:flex;gap:10px;font-size:10.5px;color:var(--text3)">
+        <span><span style="display:inline-block;width:8px;height:8px;background:var(--accent);border-radius:2px;margin-right:3px"></span>Revenue</span>
+        <span><span style="display:inline-block;width:8px;height:8px;background:var(--red);border-radius:2px;margin-right:3px"></span>COGS</span>
+        <span><span style="display:inline-block;width:8px;height:8px;background:var(--green-mid);border-radius:2px;margin-right:3px"></span>Net Profit</span>
+      </div>
+    </div>
+    <div style="position:relative;height:240px"><canvas id="pl-chart"></canvas></div>
+  </div>
+</div>
+
+<!-- ================================== BALANCE SHEET -->
+<div id="page-bs" class="page">
+  <div class="ph"><div class="ph-l"><h1>Balance Sheet</h1><p>Computed from Journal Entries -- grouped by account classification</p></div>
+    <div class="ph-r no-print">
+      <input type="date" id="bs-from" onchange="renderBS()" style="font-size:12px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none"><span style="color:var(--text3);margin:0 4px">to</span><input type="date" id="bs-to" onchange="renderBS()" style="font-size:12px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+      <button class="btn btn-sm" onclick="xls('bs')">⬇ Excel</button><button class="btn btn-sm" onclick="window.print()">🖨 Print</button></div></div>
+  <div class="metrics" id="bs-metrics"></div>
+  <div class="g2">
+    <div class="card"><div class="card-hd"><div class="card-title">Assets</div></div>
+      <div class="tw"><table><thead><tr><th>Account</th><th class="num">Balance (?)</th></tr></thead>
+      <tbody id="bs-assets-body"></tbody></table></div></div>
+    <div class="card"><div class="card-hd"><div class="card-title">Liabilities & Equity</div></div>
+      <div class="tw"><table><thead><tr><th>Account</th><th class="num">Balance (?)</th></tr></thead>
+      <tbody id="bs-liab-body"></tbody></table></div></div>
+  </div>
+  <div class="card"><div class="card-hd"><div class="card-title">Cash Position by Account</div></div>
+    <div id="bs-cash-cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
+      <div style="color:var(--text3);font-size:12px;padding:14px">Post journal entries to see cash balances.</div>
+    </div>
+  </div>
+</div>
+
+<div id="page-cf" class="page">
+  <div class="ph"><div class="ph-l"><h1>Cash Flow</h1><p>Indirect method -- computed from Journal Entries</p></div>
+    <div class="ph-r no-print">
+      <input type="date" id="cf-from" onchange="renderCF()" style="font-size:12px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none"><span style="color:var(--text3);margin:0 4px">to</span><input type="date" id="cf-to" onchange="renderCF()" style="font-size:12px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+      <button class="btn btn-sm" onclick="xls('cf')">⬇ Excel</button><button class="btn btn-sm" onclick="window.print()">🖨 Print</button></div></div>
+  <div class="metrics" id="cf-metrics"></div>
+  <div class="g2">
+    <div class="card"><div class="card-hd"><div class="card-title">Statement of Cash Flows</div></div>
+      <div class="tw"><table><thead><tr><th>Item</th><th class="num">Amount (?)</th></tr></thead>
+      <tbody id="cf-body"></tbody></table></div></div>
+    <div class="card"><div class="card-hd"><div class="card-title">Cash Flow Chart</div></div>
+      <div style="position:relative;height:300px"><canvas id="cf-chart"></canvas></div></div>
+  </div>
+</div>
+
+
+<!-- ================================== TRIAL BALANCE -->
+<div id="page-tb" class="page">
+  <div class="ph"><div class="ph-l"><h1>Trial Balance</h1><p>All accounts -- cumulative debit & credit balances</p></div>
+    <div class="ph-r">
+      <input type="date" id="tb-from" value="2025-01-01" onchange="renderTB()" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+      <span style="color:var(--text3)">?</span>
+      <input type="date" id="tb-to" value="2026-12-31" onchange="renderTB()" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+      <button class="btn no-print" onclick="xls('tb')">⬇ Excel</button>
+    </div>
+  </div>
+  <div class="metrics" id="tb-metrics"></div>
+  <div class="card" style="padding:0"><div class="tw" style="max-height:600px;overflow-y:auto">
+    <table><thead><tr><th>Account</th><th>Classification</th><th>Category</th><th class="num">Debit (?)</th><th class="num">Credit (?)</th><th class="num">Net Balance (?)</th></tr></thead>
+    <tbody id="tb-body"></tbody></table>
+  </div></div>
+</div>
+
+<!-- ================================== VAT -->
+<div id="page-vat" class="page">
+  <div class="ph"><div class="ph-l"><h1>VAT Summary</h1><p>Output VAT vs Input VAT -- net VAT payable to BIR</p></div>
+    <div class="ph-r">
+      <select id="vat-qtr" onchange="renderVAT()" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+        <option value="all">All periods</option>
+        <option value="2026-Q1">Q1 2026 (Jan-Mar)</option>
+        <option value="2026-Q2">Q2 2026 (Apr-Jun)</option>
+        <option value="2025-Q4">Q4 2025 (Oct-Dec)</option>
+        <option value="2025-Q3">Q3 2025 (Jul-Sep)</option>
+        <option value="2025-Q2">Q2 2025 (Apr-Jun)</option>
+      </select>
+      <button class="btn no-print" onclick="xls('vat')">⬇ Excel</button>
+    </div>
+  </div>
+  <div class="metrics" id="vat-metrics"></div>
+  <div class="g2">
+    <div class="card"><div class="card-hd"><div class="card-title">Monthly VAT Breakdown</div></div>
+      <table style="font-family:'IBM Plex Sans',sans-serif"><thead><tr><th>Period</th><th class="num">Output VAT (?)</th><th class="num">Input VAT (?)</th><th class="num">Net Payable (?)</th><th>Status</th></tr></thead>
+      <tbody id="vat-table"></tbody></table>
+    </div>
+    <div class="card"><div class="card-hd"><div class="card-title">Output vs Input VAT Trend</div></div>
+      <div style="position:relative;height:260px"><canvas id="vat-chart"></canvas></div>
+    </div>
+  </div>
+</div>
+
+<!-- ================================== AR AGING -->
+<div id="page-ar" class="page">
+  <div class="ph"><div class="ph-l"><h1>Accounts Receivable</h1><p>Outstanding receivables per customer -- reconciled with journal entries</p></div>
+    <div class="ph-r no-print"><button class="btn" onclick="xls('ar')">⬇ Excel</button></div></div>
+  <div class="metrics" id="ar-metrics"></div>
+  <!-- Per-customer breakdown -->
+  <div class="card" style="margin-bottom:16px">
+    <div class="card-hd"><div class="card-title">📋 AR by Customer</div></div>
+    <div class="tw"><table style="font-family:'IBM Plex Sans',sans-serif">
+      <thead><tr><th>Customer</th><th class="num">Total Billed</th><th class="num">Collected</th><th class="num">Outstanding</th><th class="num">Current</th><th class="num">1-30d</th><th class="num">31-60d</th><th class="num">61-90d</th><th class="num">90+d</th><th>Status</th></tr></thead>
+      <tbody id="ar-table"></tbody>
+    </table></div>
+  </div>
+  <!-- Transaction detail per customer -->
+  <div class="card" style="margin-bottom:16px">
+    <div class="card-hd">
+      <div class="card-title">🧾 Transaction Detail</div>
+      <select id="ar-filter-customer" onchange="renderAR()" style="font-size:12px;padding:5px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+        <option value="">All Customers</option>
+      </select>
+    </div>
+    <div class="tw"><table style="font-family:'IBM Plex Sans',sans-serif">
+      <thead><tr><th>Date</th><th>Customer</th><th>Description</th><th>Reference</th><th class="num">Billed (Dr)</th><th class="num">Collected (Cr)</th><th class="num">Running Balance</th></tr></thead>
+      <tbody id="ar-detail-table"></tbody>
+    </table></div>
+  </div>
+  <div class="g2">
+    <div class="card"><div class="card-hd"><div class="card-title">Outstanding by Customer</div></div>
+      <div style="position:relative;height:260px"><canvas id="ar-chart"></canvas></div>
+    </div>
+    <div class="card"><div class="card-hd"><div class="card-title">AR Aging Distribution</div></div>
+      <div style="position:relative;height:260px"><canvas id="ar-aging-chart"></canvas></div>
+    </div>
+  </div>
+</div>
+
+<!-- ================================== AP AGING -->
+<div id="page-ap" class="page">
+  <div class="ph"><div class="ph-l"><h1>Accounts Payable</h1><p>Outstanding payables per supplier -- reconciled with journal entries</p></div>
+    <div class="ph-r no-print"><button class="btn" onclick="xls('ap')">⬇ Excel</button></div></div>
+  <div class="metrics" id="ap-metrics"></div>
+  <!-- Per-supplier breakdown -->
+  <div class="card" style="margin-bottom:16px">
+    <div class="card-hd"><div class="card-title">📋 AP by Supplier</div></div>
+    <div class="tw"><table style="font-family:'IBM Plex Sans',sans-serif">
+      <thead><tr><th>Supplier</th><th class="num">Total Billed</th><th class="num">Paid</th><th class="num">Outstanding</th><th class="num">Current</th><th class="num">1-30d</th><th class="num">31-60d</th><th class="num">61-90d</th><th class="num">90+d</th><th>Status</th></tr></thead>
+      <tbody id="ap-table"></tbody>
+    </table></div>
+  </div>
+  <!-- Transaction detail per supplier -->
+  <div class="card" style="margin-bottom:16px">
+    <div class="card-hd">
+      <div class="card-title">🧾 Transaction Detail</div>
+      <select id="ap-filter-supplier" onchange="renderAP()" style="font-size:12px;padding:5px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+        <option value="">All Suppliers</option>
+      </select>
+    </div>
+    <div class="tw"><table style="font-family:'IBM Plex Sans',sans-serif">
+      <thead><tr><th>Date</th><th>Supplier</th><th>Description</th><th>Reference</th><th class="num">Billed (Cr)</th><th class="num">Paid (Dr)</th><th class="num">Running Balance</th></tr></thead>
+      <tbody id="ap-detail-table"></tbody>
+    </table></div>
+  </div>
+  <div class="g2">
+    <div class="card"><div class="card-hd"><div class="card-title">Outstanding by Supplier</div></div>
+      <div style="position:relative;height:260px"><canvas id="ap-chart"></canvas></div>
+    </div>
+    <div class="card"><div class="card-hd"><div class="card-title">AP Aging Distribution</div></div>
+      <div style="position:relative;height:260px"><canvas id="ap-aging-chart"></canvas></div>
+    </div>
+  </div>
+</div>
+
+<!-- ================================== BANK RECONCILIATION -->
+<div id="page-recon" class="page">
+  <div class="ph">
+    <div class="ph-l"><h1>Bank Reconciliation</h1><p>Match your bank statement balance against the books -- per account</p></div>
+    <div class="ph-r no-print">
+      <button class="btn btn-sm" onclick="xls('recon')">⬇ Excel</button>
+      <button class="btn btn-sm btn-primary" onclick="openReconModal()">＋ Add Statement</button>
+    </div>
+  </div>
+
+  <!-- Account selector + period -->
+  <div class="period-bar" style="margin-bottom:16px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <label style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.06em">Bank Account</label>
+      <select id="recon-acct" onchange="renderRecon()" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none;min-width:200px">
+        <option value="">-- Select account --</option>
+      </select>
+      <label style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.06em;margin-left:8px">Statement Date</label>
+      <input type="date" id="recon-date" onchange="renderRecon()" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+    </div>
+  </div>
+
+  <!-- Summary metrics -->
+  <div class="metrics" id="recon-metrics"></div>
+
+  <!-- Main reconciliation layout -->
+  <div class="g2" style="margin-bottom:16px">
+    <!-- Book side -->
+    <div class="card">
+      <div class="card-hd"><div class="card-title">📒 Book Balance (per Ledger)</div></div>
+      <table style="font-family:'IBM Plex Sans',sans-serif"><thead><tr><th>Date</th><th>Description</th><th class="num">Debit (?)</th><th class="num">Credit (?)</th><th class="num">Balance (?)</th><th style="width:36px"></th></tr></thead>
+      <tbody id="recon-book-body"></tbody>
+      <tfoot><tr class="tot"><td colspan="4">Book Balance</td><td class="num" id="recon-book-total">--</td><td></td></tr></tfoot>
+      </table>
+    </div>
+    <!-- Bank statement side -->
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">🏦 Bank Statement</div>
+        <button class="btn btn-sm" onclick="openReconModal()">＋ Add Line</button>
+      </div>
+      <table style="font-family:'IBM Plex Sans',sans-serif"><thead><tr><th>Date</th><th>Description</th><th class="num">Deposits (?)</th><th class="num">Withdrawals (?)</th><th class="num">Balance (?)</th><th style="width:36px"></th></tr></thead>
+      <tbody id="recon-bank-body"></tbody>
+      <tfoot><tr class="tot"><td colspan="4">Statement Balance</td><td class="num" id="recon-bank-total">--</td><td></td></tr></tfoot>
+      </table>
+    </div>
+  </div>
+
+  <!-- Reconciliation summary -->
+  <div class="card">
+    <div class="card-hd"><div class="card-title">📊 Reconciliation Summary</div></div>
+    <div id="recon-summary">
+      <div class="empty"><div class="eico">🏦</div><p>Select a bank account and statement date above to begin reconciliation.</p></div>
+    </div>
+  </div>
+
+  <!-- Unmatched items -->
+  <div class="g2">
+    <div class="card">
+      <div class="card-hd"><div class="card-title">⚠ Outstanding Deposits / Credits in Books</div></div>
+      <div class="tw"><table><thead><tr><th>Date</th><th>Description</th><th class="num">Amount (?)</th></tr></thead>
+      <tbody id="recon-outstanding-deposits"></tbody></table></div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><div class="card-title">⚠ Outstanding Withdrawals / Checks</div></div>
+      <div class="tw"><table><thead><tr><th>Date</th><th>Description</th><th class="num">Amount (?)</th></tr></thead>
+      <tbody id="recon-outstanding-withdrawals"></tbody></table></div>
+    </div>
+  </div>
+</div>
+
+<!-- BANK RECONCILIATION MODAL -->
+<div class="overlay" id="recon-modal">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-hd"><h2>Add Bank Statement Entry</h2><button class="modal-x" onclick="closeReconModal()">✕</button></div>
+    <div class="fgrid c2" style="margin-bottom:12px">
+      <div class="fg"><label>Date</label><input type="date" id="rm-date"></div>
+      <div class="fg"><label>Bank Account</label>
+        <select id="rm-acct" style="font-size:13px;padding:7px 11px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+          <option value="">-- Select --</option>
+        </select>
+      </div>
+    </div>
+    <div class="fg" style="margin-bottom:12px"><label>Description / Reference</label><input type="text" id="rm-desc" placeholder="e.g. Check #1234, Online transfer, Interest earned"></div>
+    <div class="fgrid c2" style="margin-bottom:12px">
+      <div class="fg"><label>Deposit / Credit (?)</label><input type="number" id="rm-deposit" step="0.01" placeholder="0.00"></div>
+      <div class="fg"><label>Withdrawal / Debit (?)</label><input type="number" id="rm-withdrawal" step="0.01" placeholder="0.00"></div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeReconModal()">Cancel</button>
+      <button class="btn btn-primary" onclick="saveReconEntry()">Save Entry</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================================== JOURNAL ENTRIES -->
+<div id="page-journal" class="page">
+  <div class="ph"><div class="ph-l"><h1>Journal Entries</h1><p>Double-entry ledger -- debit & credit - grouped by transaction</p></div>
+    <div class="ph-r no-print"><button class="btn" onclick="xls('journal')">⬇ Excel</button><button class="btn" onclick="csv('journal')">⬇ CSV</button></div></div>
+  <div class="searchbar">
+    <div class="sb-fg"><label>From</label><input type="date" id="jl-from" value="2025-03-01" onchange="renderJournal()"></div>
+    <div class="sb-fg"><label>To</label><input type="date" id="jl-to" value="2026-05-31" onchange="renderJournal()"></div>
+    <div class="sb-fg"><label>Type</label>
+      <select id="jl-type" onchange="renderJournal()">
+        <option value="">All types</option>
+        <option value="SALES">Sales</option>
+        <option value="PURCHASES">Purchases</option>
+        <option value="COLLECTION">Collections</option>
+        <option value="SALARIES & WAGES">Salaries</option>
+        <option value="OPERATING EXPENSES, AMORTIZATION & DEPRECIATION">Opex</option>
+        <option value="CAPITAL & ADVANCES FROM SHAREHOLDERS">Capital</option>
+        <option value="FUND TRANSFER">Fund Transfers</option>
+        <option value="INTEREST EARNED">Interest</option>
+      </select>
+    </div>
+    <div class="sb-fg"><label>Account</label><input type="text" id="jl-acct" placeholder="e.g. Cash, Revenue..." oninput="renderJournal()" style="width:155px"></div>
+    <div class="sb-fg"><label>Search</label><input type="text" id="jl-srch" placeholder="Search description..." oninput="renderJournal()" style="width:185px"></div>
+    <div style="display:flex;gap:6px;align-items:flex-end">
+      <button class="btn btn-sm" onclick="clearJL()">Clear</button>
+    </div>
+  </div>
+  <div id="jl-info" style="margin-bottom:10px;font-size:12px;color:var(--text2)"></div>
+  <div class="card" style="padding:0"><div class="tw" style="max-height:580px;overflow-y:auto">
+    <table><thead><tr><th>Date</th><th>Description</th><th>Account</th><th>Classification</th><th>Type</th><th class="num">Debit (?)</th><th class="num">Credit (?)</th><th>Posted By</th><th class="no-print" style="min-width:70px">Actions</th></tr></thead>
+    <tbody id="jl-body"></tbody></table>
+  </div></div>
+</div>
+
+<!-- ================================== CHART OF ACCOUNTS -->
+<div id="page-coa" class="page">
+  <div class="ph"><div class="ph-l"><h1>Chart of Accounts</h1><p>Click any account to view its full transaction ledger with running balance</p></div>
+    <div class="ph-r no-print"><button class="btn" onclick="xls('coa')">⬇ Export COA</button></div></div>
+  <div class="coa-wrap">
+    <div>
+      <div class="card" style="padding:10px 0 6px">
+        <div style="padding:0 10px 8px"><input type="text" id="coa-srch" oninput="renderCOA()" placeholder="Search accounts..." style="width:100%;font-size:12px;padding:7px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface2);color:var(--text);font-family:inherit;outline:none"></div>
+        <div class="coa-list-wrap" id="coa-list"></div>
+      </div>
+    </div>
+    <div id="coa-detail"><div class="empty"><div class="eico">🗂</div><p>Select an account from the left panel to view its ledger</p></div></div>
+  </div>
+</div>
+
+<!-- ================================== ADD / EDIT ENTRY -->
+<div id="page-add" class="page">
+  <div class="ph">
+    <div class="ph-l"><h1>Journal Entry</h1><p>One transaction -- unlimited debit & credit lines. Must balance before saving.</p></div>
+    <div class="ph-r no-print">
+      <button class="btn btn-sm" onclick="nav('journal',null)">📒 View All Entries</button>
+    </div>
+  </div>
+
+  <!-- TRANSACTION HEADER -->
+  <div class="card" id="je-header-card">
+    <div class="card-hd"><div class="card-title" id="add-title">New Journal Entry</div>
+      <button class="btn btn-sm" onclick="resetJE()">✕ Clear All</button>
+    </div>
+    <input type="hidden" id="je-txn-id">
+    <div class="fgrid c3" style="margin-bottom:0">
+      <div class="fg"><label>Date</label><input type="date" id="je-date"></div>
+      <div class="fg"><label>Transaction Type</label>
+        <select id="je-type" onchange="toggleJEAgent()">
+          <option value="SALES">Sale</option>
+          <option value="PURCHASES">Purchase</option>
+          <option value="COLLECTION">Collection / Payment received</option>
+          <option value="SALARIES & WAGES">Salary / Payroll</option>
+          <option value="OPERATING EXPENSES, AMORTIZATION & DEPRECIATION">Operating Expense</option>
+          <option value="CAPITAL & ADVANCES FROM SHAREHOLDERS">Capital / Advances</option>
+          <option value="FUND TRANSFER">Fund Transfer</option>
+          <option value="INTEREST EARNED">Interest Earned</option>
+        </select>
+      </div>
+      <div class="fg"><label>Reference / PO No.</label>
+        <input type="text" id="je-ref" placeholder="PSI00XXXX, OR-001, INV-001...">
+      </div>
+    </div>
+    <div class="fg" style="margin-top:10px"><label>Description / Memo</label>
+      <input type="text" id="je-desc" placeholder="e.g. Purchase Order dated April 03, 2025 -- describe the full transaction">
+    </div>
+    <div class="fg" id="je-agent-row" style="margin-top:10px;display:none">
+      <label id="je-agent-label">Customer / Supplier <span style="color:var(--red)">*</span></label>
+      <select id="je-agent" style="font-size:13px;padding:7px 11px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none;width:100%">
+        <option value="">-- Select partner --</option>
+      </select>
+    </div>
+  </div>
+
+  <!-- JOURNAL LINES TABLE -->
+  <div class="card" style="padding:0">
+    <div style="padding:12px 14px 8px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <div class="card-title">Journal Lines -- Debit & Credit</div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <div id="je-balance-status" class="je-balance-err">⚠ Not balanced</div>
+        <button class="btn btn-sm" onclick="addJELine()" style="font-size:11px">＋ Add Line</button>
+      </div>
+    </div>
+    <div class="je-lines">
+      <div class="je-line-hd">
+        <span>Account Title</span>
+        <span>Qty</span>
+        <span style="text-align:right;color:var(--accent)">Debit (?)</span>
+        <span style="text-align:right;color:var(--red)">Credit (?)</span>
+        <span>Notes</span>
+        <span></span>
+      </div>
+      <div id="je-lines-body"></div>
+      <div class="je-totals" id="je-totals">
+        <span style="color:var(--text3)">TOTALS</span>
+        <span></span>
+        <span id="je-total-dr" style="text-align:right;color:var(--accent)">?0.00</span>
+        <span id="je-total-cr" style="text-align:right;color:var(--red)">?0.00</span>
+        <span></span>
+        <span></span>
+      </div>
+    </div>
+    <div style="padding:10px 14px;display:flex;gap:8px;align-items:center;border-top:1px solid var(--border2)">
+      <button class="btn btn-primary" onclick="saveJE()">💾 Post Journal Entry</button>
+      <button class="btn" onclick="resetJE()">Cancel</button>
+      <div id="je-msg" style="font-size:12px;display:none;padding:6px 12px;border-radius:var(--rs)"></div>
+    </div>
+  </div>
+
+  <!-- POSTED TRANSACTIONS -->
+  <div class="card">
+    <div class="card-hd">
+      <div class="card-title">Posted Transactions (New Entries)</div>
+      <span id="ae-count" style="font-size:11px;color:var(--text3)">0 transactions</span>
+    </div>
+    <div id="ae-table" style="max-height:400px;overflow-y:auto"></div>
+  </div>
+
+  <div class="card" id="je-attachments-card" style="display:none">
+    <div class="card-hd"><div class="card-title">📎 Attachments</div><button class="btn btn-sm" onclick="document.getElementById('attach-file-input').click()">+ Upload File</button></div>
+    <input type="file" id="attach-file-input" multiple accept="image/*,.pdf,.xlsx,.xls,.csv,.doc,.docx" style="display:none" onchange="uploadAttachments(event)">
+    <div id="attach-list" style="display:flex;flex-wrap:wrap;gap:8px;min-height:40px;padding:4px 0"><span style="color:var(--text3);font-size:12px">No attachments yet.</span></div>
+    <div id="attach-upload-status" style="font-size:12px;color:var(--text3);margin-top:6px"></div>
+  </div>
+  <div class="card" style="background:var(--surface2);border-style:dashed">
+    <p class="tip">💡 <strong>How it works:</strong> Enter one transaction at a time with as many debit/credit lines as needed. Total debits must equal total credits before posting. Each line hits the ledger individually -- all reports update automatically. Use <strong>Ctrl+Enter</strong> to post.</p>
+  </div>
+</div>
+
+<!-- ================================== IMPORT -->
+<div id="page-import" class="page">
+  <div class="ph"><div class="ph-l"><h1>Import / Scan</h1><p>Upload Excel/CSV files or scan receipts with AI to extract journal entries automatically</p></div></div>
+  <div class="g2">
+    <div class="card">
+      <div class="card-hd"><div class="card-title">📊 Import from Excel / CSV</div></div>
+      <p style="font-size:12.5px;color:var(--text2);margin-bottom:14px;line-height:1.6">Upload an .xlsx or .csv. Required columns: <strong>Date, Description, Account, Section, Debit, Credit</strong> -- same format as the export template.</p>
+      <div class="dropzone" id="xl-zone" onclick="document.getElementById('xl-file').click()" ondragover="event.preventDefault();this.classList.add('drag')" ondragleave="this.classList.remove('drag')" ondrop="xlDrop(event)">
+        <div class="dz-icon">📂</div>
+        <p><strong>Click or drag & drop</strong> your Excel / CSV here</p>
+        <small>.xlsx - .xls - .csv -- max 10 MB</small>
+      </div>
+      <input type="file" id="xl-file" accept=".xlsx,.xls,.csv" style="display:none" onchange="xlUpload(event)">
+      <div id="xl-preview" style="margin-top:14px;display:none">
+        <div style="font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Preview -- first 10 rows</div>
+        <div class="tw" style="max-height:200px;overflow-y:auto"><table><thead id="xl-thead"></thead><tbody id="xl-tbody"></tbody></table></div>
+        <div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+          <span id="xl-count" style="font-size:12px;color:var(--text2)"></span>
+          <button class="btn btn-primary" onclick="xlImport()">✓ Import All</button>
+          <button class="btn" onclick="document.getElementById('xl-preview').style.display='none'">Cancel</button>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><div class="card-title">📷 Scan Receipt / Invoice with AI</div></div>
+      <p style="font-size:12.5px;color:var(--text2);margin-bottom:14px;line-height:1.6">Upload a photo or scan of a receipt, OR, or invoice. AI will extract the amount, date, and account automatically. You can review before saving.</p>
+      <div class="dropzone" id="img-zone" onclick="document.getElementById('img-file').click()" ondragover="event.preventDefault();this.classList.add('drag')" ondragleave="this.classList.remove('drag')" ondrop="imgDrop(event)">
+        <div class="dz-icon">📷</div>
+        <p><strong>Click or drag & drop</strong> receipt / invoice image</p>
+        <small>JPG - PNG - PDF -- max 5 MB</small>
+      </div>
+      <input type="file" id="img-file" accept="image/*,.pdf" style="display:none" onchange="imgUpload(event)">
+      <div id="img-preview" style="margin-top:14px;display:none">
+        <img id="img-thumb" style="max-height:140px;border-radius:var(--rs);border:1px solid var(--border);margin-bottom:10px;display:block">
+        <div id="img-status" style="font-size:12.5px;color:var(--text2);margin-bottom:10px;padding:8px 12px;background:var(--surface2);border-radius:var(--rs)"></div>
+        <div id="img-form" style="display:none">
+          <div class="fgrid c2" style="margin-bottom:10px">
+            <div class="fg"><label>Date</label><input type="date" id="sc-date"></div>
+            <div class="fg"><label>Account</label><input type="text" id="sc-account" placeholder="e.g. Supplies Expense"></div>
+          </div>
+          <div class="fg" style="margin-bottom:10px"><label>Description</label><input type="text" id="sc-desc"></div>
+          <div class="fgrid c3" style="margin-bottom:12px">
+            <div class="fg"><label>Debit (?)</label><input type="number" id="sc-dr" step="0.01"></div>
+            <div class="fg"><label>Credit (?)</label><input type="number" id="sc-cr" step="0.01"></div>
+            <div class="fg"><label>Type</label>
+              <select id="sc-type">
+                <option value="OPERATING EXPENSES, AMORTIZATION & DEPRECIATION">Expense</option>
+                <option value="SALES">Sale</option>
+                <option value="PURCHASES">Purchase</option>
+                <option value="COLLECTION">Collection</option>
+              </select>
+            </div>
+          </div>
+          <button class="btn btn-primary" onclick="scanConfirm()">✓ Add to Ledger</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-hd"><div class="card-title">📝 Import Template</div></div>
+    <p style="font-size:12.5px;color:var(--text2);margin-bottom:12px">Download a blank Excel template with the correct column format. Fill it in and re-upload above.</p>
+    <div style="display:flex;gap:8px">
+      <button class="btn btn-green" onclick="dlTemplate()">⬇ Download Template (.xlsx)</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================================== EXPORT -->
+<div id="page-export" class="page">
+  <div class="ph"><div class="ph-l"><h1>Export Data</h1><p>Export any report to Excel or CSV -- all data comes from your Journal Entries</p></div></div>
+
+  <!-- Global Date Range -->
+  <div class="card" style="margin-bottom:16px">
+    <div class="card-hd"><div class="card-title">📅 Date Range for Export</div></div>
+    <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
+      <div class="fg" style="flex:0 0 auto"><label>From</label>
+        <input type="date" id="exp-from" value="2026-01-01" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none"></div>
+      <div class="fg" style="flex:0 0 auto"><label>To</label>
+        <input type="date" id="exp-to" value="2026-12-31" style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none"></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;padding-bottom:1px">
+        <button class="btn btn-sm" onclick="setExpRange('ytd')">YTD</button>
+        <button class="btn btn-sm" onclick="setExpRange('q1')">Q1</button>
+        <button class="btn btn-sm" onclick="setExpRange('q2')">Q2</button>
+        <button class="btn btn-sm" onclick="setExpRange('q3')">Q3</button>
+        <button class="btn btn-sm" onclick="setExpRange('q4')">Q4</button>
+        <button class="btn btn-sm" onclick="setExpRange('all')">All Time</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export Cards -->
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">📒</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">Journal Entries</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">All ledger entries with BS/CF classification, debit, credit, ref</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="xls('journal')">⬇ Excel (.xlsx)</button>
+        <button class="btn btn-sm" onclick="csv('journal')">⬇ CSV</button>
+      </div>
+    </div>
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">📈</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">Profit & Loss</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">Monthly P&L: revenue, COGS, opex, net profit</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="xls('pl')">⬇ Excel (.xlsx)</button>
+        <button class="btn btn-sm" onclick="csv('pl')">⬇ CSV</button>
+      </div>
+    </div>
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">📋</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">Trial Balance</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">All accounts with total debits, credits, and net balance</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="xls('tb')">⬇ Excel (.xlsx)</button>
+        <button class="btn btn-sm" onclick="csv('tb')">⬇ CSV</button>
+      </div>
+    </div>
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">🧾</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">VAT Summary</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">Output VAT vs Input VAT per month</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="xls('vat')">⬇ Excel (.xlsx)</button>
+        <button class="btn btn-sm" onclick="csv('vat')">⬇ CSV</button>
+      </div>
+    </div>
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">🛒</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">Sales Report</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">Monthly sales: revenue, COGS, gross profit, units</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="xls('sales')">⬇ Excel (.xlsx)</button>
+        <button class="btn btn-sm" onclick="csv('sales')">⬇ CSV</button>
+      </div>
+    </div>
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">📦</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">Inventory</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">Stock movement: in, out, balance, unit cost per entry</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="xls('inventory')">⬇ Excel (.xlsx)</button>
+        <button class="btn btn-sm" onclick="csv('inventory')">⬇ CSV</button>
+      </div>
+    </div>
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">📥</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">AR Aging</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">Accounts receivable by age bracket</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="xls('ar')">⬇ Excel (.xlsx)</button>
+        <button class="btn btn-sm" onclick="csv('ar')">⬇ CSV</button>
+      </div>
+    </div>
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">📤</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">AP Aging</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">Accounts payable by age bracket</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="xls('ap')">⬇ Excel (.xlsx)</button>
+        <button class="btn btn-sm" onclick="csv('ap')">⬇ CSV</button>
+      </div>
+    </div>
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">👥</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">Agents & AR</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">Agent list and AR aging per agent</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="xls('agents')">⬇ Agents (.xlsx)</button>
+        <button class="btn btn-sm" onclick="xls('ar-agents')">⬇ AR by Agent</button>
+      </div>
+    </div>
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">🏷</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">Account Classifier</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">All account classifications with class, sub-category, normal balance</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="xls('classifier')">⬇ Excel (.xlsx)</button>
+        <button class="btn btn-sm" onclick="csv('classifier')">⬇ CSV</button>
+      </div>
+    </div>
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">🆕</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">New Entries Only</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">Only manually added entries (for backup or audit)</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="xls('new')">⬇ Excel (.xlsx)</button>
+        <button class="btn btn-sm" onclick="csv('new')">⬇ CSV</button>
+      </div>
+    </div>
+    <div class="card" style="text-align:center;padding:20px 16px">
+      <div style="font-size:28px;margin-bottom:8px">📄</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">Print Reports</div>
+      <p style="font-size:11.5px;color:var(--text3);margin-bottom:12px">Print any page directly to PDF via browser print</p>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-primary btn-sm" onclick="window.print()">🖨 Print Current Page</button>
+      </div>
+    </div>
+</div>
+</div>
+<div id="page-classifier" class="page">
+  <div class="ph"><div class="ph-l"><h1>Account Classifier</h1><p>Classify each account title into your own categories -- used in Trial Balance, COA, and all reports</p></div>
+    <div class="ph-r no-print"><button class="btn btn-green" onclick="saveClassifier()">💾 Save Classifications</button><button class="btn" onclick="xls('classifier')">⬇ Export</button></div>
+  </div>
+  <div class="card" style="margin-bottom:14px">
+    <div class="card-hd"><div class="card-title">Add New Account Title</div></div>
+    <div class="fgrid c4" style="margin-bottom:12px">
+      <div class="fg"><label>Account Name</label><input type="text" id="ac-name" placeholder="e.g. Freight Expense"></div>
+      <div class="fg"><label>Main Classification</label>
+        <select id="ac-class">
+          <option value="Asset">Asset</option>
+          <option value="Liability">Liability</option>
+          <option value="Equity">Equity</option>
+          <option value="Revenue">Revenue</option>
+          <option value="COGS">Cost of Goods Sold</option>
+          <option value="Expense">Expense</option>
+          <option value="Contra">Contra Account</option>
+        </select>
+      </div>
+      <div class="fg"><label>Sub-Category</label>
+        <select id="ac-sub">
+          <option value="Current Asset">Current Asset</option>
+          <option value="Non-Current Asset">Non-Current Asset</option>
+          <option value="Current Liability">Current Liability</option>
+          <option value="Non-Current Liability">Non-Current Liability</option>
+          <option value="Owner's Equity">Owner's Equity</option>
+          <option value="Operating Revenue">Operating Revenue</option>
+          <option value="Other Income">Other Income</option>
+          <option value="Direct Cost">Direct Cost</option>
+          <option value="Operating Expense">Operating Expense</option>
+          <option value="Payroll">Payroll</option>
+          <option value="Tax">Tax</option>
+          <option value="Administrative">Administrative</option>
+        </select>
+      </div>
+      <div class="fg"><label>Normal Balance</label>
+        <select id="ac-normal">
+          <option value="Debit">Debit</option>
+          <option value="Credit">Credit</option>
+        </select>
+      </div>
+    </div>
+    <button class="btn btn-primary" onclick="addAccountTitle()">+ Add Account</button>
+  </div>
+  <div class="card">
+    <div class="card-hd"><div class="card-title">Account Title Classifications</div>
+      <div style="display:flex;gap:6px">
+        <input type="text" id="ac-filter" oninput="renderClassifier()" placeholder="Filter accounts..." style="font-size:12px;padding:5px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface2);color:var(--text);font-family:inherit;outline:none;width:180px">
+        <select id="ac-filter-class" onchange="renderClassifier()" style="font-size:12px;padding:5px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface2);color:var(--text);font-family:inherit;outline:none">
+          <option value="">All classifications</option>
+          <option value="Asset">Asset</option>
+          <option value="Liability">Liability</option>
+          <option value="Equity">Equity</option>
+          <option value="Revenue">Revenue</option>
+          <option value="COGS">COGS</option>
+          <option value="Expense">Expense</option>
+        </select>
+      </div>
+    </div>
+    <div class="tw" style="max-height:500px;overflow-y:auto">
+      <table style="font-family:'IBM Plex Sans',sans-serif"><thead><tr><th>Account Title</th><th>Classification</th><th>Sub-Category</th><th>Normal Balance</th><th>Source</th><th class="no-print">Actions</th></tr></thead>
+      <tbody id="classifier-table"></tbody></table>
+    </div>
+  </div>
+</div>
+
+<!-- ================================== SETTINGS -->
+<div id="page-settings" class="page">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+    <div><h2 style="margin:0;font-size:16px">Settings</h2><p style="margin:0;font-size:12px;color:var(--text3)">Company identity, preferences, and data management</p></div>
+    <button class="btn btn-primary btn-sm" onclick="saveSettings()">💾 Save Settings</button>
+  </div>
+
+    <!-- GOOGLE SHEETS SYNC CARD -->
+  <div class="card" style="margin-bottom:14px;border:2px solid var(--green-mid)">
+    <div class="card-hd"><div class="card-title">☁️ Google Sheets Sync</div>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-sm btn-primary" onclick="syncToSheets()">? Push to Sheets Now</button>
+        <button class="btn btn-sm" onclick="pullFromSheets()">? Pull from Sheets</button>
+      </div>
+    </div>
+    <div class="tip" style="margin-top:4px">Running as Apps Script Web App -- syncs directly to this Google Sheet.</div>
+  </div>
+  <!-- -- USER MANAGEMENT CARD -- -->
+  <div class="card" style="margin-bottom:14px">
+    <div class="card-hd">
+      <div class="card-title">👥 User Management</div>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-sm btn-primary" onclick="openAddUserModal()">＋ Add User</button>
+        <button class="btn btn-sm btn-red" onclick="if(confirm('Sign out?'))signOut()">🔒 Sign Out</button>
+      </div>
+    </div>
+    <p style="font-size:12px;color:var(--text3);margin-bottom:12px">Manage who can access this Finance Hub. Each user has their own username and PIN.</p>
+    <div class="tw"><table>
+      <thead><tr><th>Username</th><th>Display Name</th><th>Role</th><th>Status</th><th style="width:80px"></th></tr></thead>
+      <tbody id="user-mgmt-table"></tbody>
+    </table></div>
+  </div>
+
+  <!-- Add/Edit User Modal -->
+  <div class="overlay" id="user-modal">
+    <div class="modal" style="max-width:400px">
+      <div class="modal-hd"><h2 id="user-modal-title">Add User</h2><button class="modal-x" onclick="closeModal('user-modal')">✕</button></div>
+      <input type="hidden" id="um-editing-idx" value="">
+      <div class="fgrid c2" style="margin-bottom:12px">
+        <div class="fg"><label>Username</label><input type="text" id="um-username" placeholder="e.g. juan" autocomplete="off"></div>
+        <div class="fg"><label>Display Name</label><input type="text" id="um-display" placeholder="e.g. Juan dela Cruz"></div>
+      </div>
+      <div class="fgrid c2" style="margin-bottom:12px">
+        <div class="fg"><label>PIN <span style="font-size:10px;color:var(--text3)">(leave blank to keep)</span></label><input type="password" id="um-pin" placeholder="Min. 4 characters" autocomplete="new-password"></div>
+        <div class="fg"><label>Role</label>
+          <select id="um-role" style="font-size:13px;padding:7px 11px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+            <option value="user">User</option>
+            <option value="admin">Admin</option>
+          </select>
+        </div>
+      </div>
+      <div class="fg" style="margin-bottom:12px">
+        <label>Status</label>
+        <select id="um-active" style="font-size:13px;padding:7px 11px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+          <option value="true">Active</option>
+          <option value="false">Inactive (locked out)</option>
+        </select>
+      </div>
+      <div class="modal-ft">
+        <button class="btn" onclick="closeModal('user-modal')">Cancel</button>
+        <button class="btn btn-primary" onclick="saveUser()">Save User</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:14px">
+    <div class="card-hd"><div class="card-title">🏢 Company Identity</div></div>
+    <div class="g2" style="align-items:start">
+      <div>
+        <div class="fgrid c2" style="margin-bottom:12px">
+          <div class="fg"><label>Company Name</label><input type="text" id="set-name" value="My Company" oninput="liveUpdateCompany()"></div>
+          <div class="fg"><label>Short Name / Alias</label><input type="text" id="set-short" placeholder="e.g. ABC, XYZ" oninput="liveUpdateCompany()"></div>
+        </div>
+        <div class="fgrid c2" style="margin-bottom:12px">
+          <div class="fg"><label>TIN</label><input type="text" id="set-tin" placeholder="123-456-789-000"></div>
+          <div class="fg"><label>Industry / Business Type</label><input type="text" id="set-industry" placeholder="e.g. Trading, Distribution, Services"></div>
+        </div>
+        <div class="fgrid c2" style="margin-bottom:12px">
+          <div class="fg"><label>Fiscal Year Start</label><input type="date" id="set-fys" value="2026-01-01"></div>
+          <div class="fg"><label>Fiscal Year End</label><input type="date" id="set-fye" value="2026-12-31"></div>
+        </div>
+        <div class="fg" style="margin-bottom:12px"><label>Business Address</label><input type="text" id="set-addr" placeholder="Complete office address"></div>
+        <div class="fgrid c3" style="margin-bottom:12px">
+          <div class="fg"><label>Currency</label>
+            <select id="set-currency">
+              <option value="?">? Philippine Peso</option><option value="$">$ US Dollar</option>
+              <option value="?">? Euro</option><option value="?">? British Pound</option>
+              <option value="?">? Japanese Yen</option><option value="Rp">Rp Indonesian Rupiah</option>
+              <option value="RM">RM Malaysian Ringgit</option><option value="?">? Thai Baht</option>
+            </select>
+          </div>
+          <div class="fg"><label>Number Locale</label>
+            <select id="set-locale">
+              <option value="en-PH">en-PH (Philippine)</option>
+              <option value="en-US">en-US (US)</option>
+              <option value="en-GB">en-GB (UK)</option>
+            </select>
+          </div>
+          <div class="fg"><label>BIR Form Type</label>
+            <select id="set-bir-form">
+              <option value="2550Q">2550Q - Quarterly VAT</option>
+              <option value="2550M">2550M - Monthly VAT</option>
+              <option value="1701Q">1701Q - Quarterly IT</option>
+            </select>
+          </div>
+        </div>
+        <div class="fgrid c2" style="margin-bottom:12px">
+          <div class="fg"><label>VAT Rate (%)</label><input type="number" id="set-vat" value="12" step="0.01" min="0" max="100"></div>
+          <div class="fg"><label>VAT Reg No.</label><input type="text" id="set-vat-reg" placeholder="VAT Registration Number"></div>
+        </div>
+      </div>
+      <div>
+        <div class="fg" style="margin-bottom:10px"><label>Company Logo</label></div>
+        <div style="width:100%;height:120px;background:#0a0a0a;border-radius:var(--rs);display:flex;align-items:center;justify-content:center;margin-bottom:10px;overflow:hidden;position:relative">
+          <img id="logo-img-settings" style="width:100%;height:100%;object-fit:contain;display:none;position:absolute;inset:0" alt="Logo">
+          <span id="logo-placeholder-text" style="color:rgba(255,255,255,.3);font-size:12px">No logo uploaded</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <label class="btn btn-sm" style="cursor:pointer">📷 Upload Logo
+            <input type="file" id="logo-upload" accept="image/*" style="display:none" onchange="uploadLogo(event)">
+          </label>
+          <button class="btn btn-sm" onclick="removeLogo()">✕ Remove</button>
+        </div>
+        <p style="font-size:11px;color:var(--text3);margin-top:8px;line-height:1.5">PNG/JPG. Dark background recommended.<br>Logo appears in the sidebar.</p>
+      </div>
+    </div>
+  </div>
+  <div class="card" style="margin-bottom:14px">
+    <div class="card-hd">
+      <div class="card-title">👥 Agents / Partners / Teams</div>
+      <button class="btn btn-sm btn-primary" onclick="openAgentModal()">＋ Add Agent</button>
+    </div>
+    <div class="tw" style="max-height:260px;overflow-y:auto">
+      <table><thead><tr><th>Name</th><th>Type</th><th>Contact</th><th>Email</th><th>Ref Tag</th><th class="no-print">Actions</th></tr></thead>
+      <tbody id="set-agents-table"></tbody></table>
+    </div>
+    <div class="tip" style="margin-top:10px">💡 Enter the <strong>Ref Tag</strong> in a journal entry's <strong>Ref</strong> field to automatically link that transaction to the agent.</div>
+  </div>
+  <div class="g2">
+    <div class="card">
+      <div class="card-hd"><div class="card-title">💾 Data Management</div></div>
+      <div style="display:flex;flex-direction:column;gap:9px">
+        <div style="padding:11px 13px;background:var(--surface2);border-radius:var(--rs)">
+          <div style="font-size:12px;font-weight:700;margin-bottom:3px">Backup everything</div>
+          <p style="font-size:11.5px;color:var(--text2);margin-bottom:7px">Download all entries, agents, classifications, and settings as a JSON file.</p>
+          <button class="btn btn-sm" onclick="backupAll()">⬇ Download Backup (.json)</button>
+        </div>
+        <div style="padding:11px 13px;background:var(--surface2);border-radius:var(--rs)">
+          <div style="font-size:12px;font-weight:700;margin-bottom:3px">Restore from backup</div>
+          <p style="font-size:11.5px;color:var(--text2);margin-bottom:7px">Upload a previously downloaded JSON backup to restore all data.</p>
+          <input type="file" id="restore-file" accept=".json" style="display:none" onchange="restoreBackup(event)">
+          <button class="btn btn-sm" onclick="document.getElementById('restore-file').click()">? Upload Backup (.json)</button>
+        </div>
+        <div style="padding:11px 13px;border-radius:var(--rs);border:1px solid var(--red);background:var(--red-bg)">
+          <div style="font-size:12px;font-weight:700;color:var(--red);margin-bottom:4px">⚠ Danger Zone</div>
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+            <button class="btn btn-sm" style="border-color:var(--red);color:var(--red)" onclick="clearNewEntries()">🗑 Clear New Entries</button>
+            <button class="btn btn-sm" style="background:var(--red);color:#fff;border-color:var(--red)" onclick="clearAllAppData()">🧹 Clear Everything & Start Fresh</button>
+          </div>
+          <p style="font-size:11px;color:var(--text3);margin-top:6px">Clear Everything removes ALL data -- use when switching to a new company.</p>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><div class="card-title">? Quick Help</div></div>
+      <div style="display:flex;flex-direction:column;gap:10px;font-size:12px;color:var(--text2);line-height:1.6">
+        <div><strong>🏢 Company Name</strong><br>Updates sidebar and topbar instantly as you type. Click Save to persist.</div>
+        <div><strong>📷 Logo</strong><br>Upload any PNG/JPG. Shows in sidebar. Saved locally in browser.</div>
+        <div><strong>👥 Agents / Ref Tags</strong><br>Register agents with a short Ref Tag (e.g. JUAN). Use that tag in journal entry Ref field to link transactions automatically.</div>
+        <div><strong>🔄 Switching companies</strong><br>Click "Clear Everything & Start Fresh", then enter your new company info and start adding journal entries.</div>
+        <div><strong>💾 Storage</strong><br>All data is stored in your browser under <code>finhub_*</code> keys -- completely separate from any other company file.</div>
+      </div>
+    </div>
+</div>
+</div>
+
+<div id="page-sce" class="page">
+  <div class="ph"><div class="ph-l"><h1>Changes in Equity</h1><p>Computed from Journal Entries</p></div>
+    <div class="ph-r no-print">
+      <input type="date" id="sce-from" onchange="renderSCE()" style="font-size:12px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none"><span style="color:var(--text3);margin:0 4px">to</span><input type="date" id="sce-to" onchange="renderSCE()" style="font-size:12px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+      <button class="btn btn-sm" onclick="window.print()">🖨 Print</button></div></div>
+  <div class="metrics" id="sce-metrics"></div>
+  <div class="card"><div class="card-hd"><div class="card-title">Statement of Changes in Equity</div></div>
+    <div class="tw"><table><thead><tr><th>Item</th><th class="num">Share Capital (?)</th><th class="num">Retained Earnings (?)</th><th class="num">Total Equity (?)</th></tr></thead>
+    <tbody id="sce-body"><tr><td colspan="4" style="text-align:center;padding:32px;color:var(--text3)">Loading data...</td></tr></tbody></table></div></div>
+</div>
+
+<div id="page-sales" class="page">
+  <div class="ph"><div class="ph-l"><h1>Sales Report</h1><p>Revenue, COGS, gross profit and quantity -- from Journal Entries</p></div>
+    <div class="ph-r no-print">
+      <input type="date" id="sr-from" value="2026-01-01" onchange="renderSales()" style="font-size:12px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+      <span style="color:var(--text3)">?</span>
+      <input type="date" id="sr-to" value="2026-12-31" onchange="renderSales()" style="font-size:12px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+      <button class="btn btn-sm" onclick="xls('sales')">⬇ Excel</button>
+    </div></div>
+  <div class="metrics" id="sr-metrics"></div>
+  <div class="g2">
+    <div class="card"><div class="card-hd"><div class="card-title">Monthly Sales Summary</div></div>
+      <div class="tw" style="max-height:400px;overflow-y:auto"><table><thead><tr>
+        <th>Month</th><th class="num">Revenue (?)</th><th class="num">COGS (?)</th>
+        <th class="num">Gross Profit (?)</th><th class="num">GP %</th><th class="num">Units Sold</th>
+      </tr></thead><tbody id="sr-monthly"><tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text3)">No sales entries yet. Post Sales transactions to see data here.</td></tr></tbody></table></div></div>
+    <div class="card"><div class="card-hd"><div class="card-title">Revenue Trend</div></div>
+      <div style="position:relative;height:280px"><canvas id="sr-chart"></canvas></div></div>
+  </div>
+  <div class="card"><div class="card-hd"><div class="card-title">Sales Transactions</div></div>
+    <div class="tw" style="max-height:360px;overflow-y:auto"><table><thead><tr>
+      <th>Date</th><th>Description / Agent</th><th>Ref</th>
+      <th class="num">Revenue (?)</th><th class="num">Output VAT (?)</th><th class="num">Units</th>
+    </tr></thead><tbody id="sr-transactions"></tbody></table></div></div>
+</div>
+
+<div id="page-agents" class="page">
+  <div class="ph"><div class="ph-l"><h1>Agents & Partners</h1><p>Customers, suppliers, and partners -- with AR and AP balances from journal entries</p></div>
+    <div class="ph-r no-print"><button class="btn btn-sm btn-primary" onclick="openAgentModal()">＋ Add Agent</button></div></div>
+  <div id="ag-empty-state" class="card" style="text-align:center;padding:48px 20px;margin-bottom:14px">
+    <div style="font-size:40px;margin-bottom:12px">👥</div>
+    <h3 style="margin-bottom:8px;color:var(--text)">No Agents or Partners yet</h3>
+    <p style="color:var(--text3);margin-bottom:20px;font-size:13px">Add customers and suppliers here to track AR/AP balances and link them to journal entries.</p>
+    <button class="btn btn-primary" onclick="openAgentModal()">＋ Add your first Agent / Partner</button>
+  </div>
+  <div id="ag-main-content" style="display:none">
+  <div class="g2" style="margin-bottom:14px">
+    <div class="card" style="padding:0">
+      <div style="padding:12px 16px 8px;display:flex;align-items:center;justify-content:space-between">
+        <div class="card-title">Registered Agents / Partners</div>
+        <input type="text" id="ag-search" oninput="renderAgents()" placeholder="Search..." style="font-size:12px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface2);color:var(--text);font-family:inherit;outline:none;width:160px">
+      </div>
+      <div class="tw" style="max-height:400px;overflow-y:auto"><table><thead><tr>
+        <th>Name</th><th>Type</th><th>Ref Tag</th>
+        <th class="num">Billed / Sales (?)</th><th class="num">Paid / Collected (?)</th>
+        <th class="num">Balance (?)</th><th class="num">Balance Type</th><th class="no-print">Actions</th>
+      </tr></thead><tbody id="ag-table"></tbody></table></div>
+    </div>
+    <div id="ag-detail"><div class="card" style="text-align:center;padding:44px 20px;color:var(--text3)">
+      <div style="font-size:32px;margin-bottom:9px">👥</div>
+      <p>Select an agent to view their transaction history</p>
+    </div></div>
+  </div>
+  </div>
+  <!-- AR Aging (Customers) -->
+  <div class="card" style="margin-bottom:14px"><div class="card-hd"><div class="card-title">📥 AR Aging -- Customers</div><button class="btn btn-sm" onclick="xls('ar-agents')">⬇ Excel</button></div>
+    <div class="tw"><table><thead><tr>
+      <th>Customer</th><th class="num">Billed (?)</th><th class="num">Collected (?)</th>
+      <th class="num">Outstanding (?)</th><th class="num">Current</th><th class="num">1-30 days</th>
+      <th class="num">31-60 days</th><th class="num">60+ days</th>
+    </tr></thead><tbody id="ag-ar-table"></tbody></table></div>
+  </div>
+  <!-- AP Aging (Suppliers) -->
+  <div class="card"><div class="card-hd"><div class="card-title">📤 AP Aging -- Suppliers</div></div>
+    <div class="tw"><table><thead><tr>
+      <th>Supplier</th><th class="num">Total Billed (?)</th><th class="num">Paid (?)</th>
+      <th class="num">Outstanding (?)</th><th class="num">Current</th><th class="num">1-30 days</th>
+      <th class="num">31-60 days</th><th class="num">60+ days</th>
+    </tr></thead><tbody id="ag-ap-table"></tbody></table></div>
+  </div>
+</div>
+
+<div id="page-inventory" class="page">
+  <div class="ph"><div class="ph-l"><h1>Inventory Monitoring</h1><p>Stock movement -- purchases in, sales out, running balance -- from Journal Entries</p></div>
+    <div class="ph-r no-print">
+      <select id="inv-product" onchange="renderInventory()" style="font-size:12px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none">
+        <option value="all">All Products</option>
+      </select>
+      <button class="btn btn-sm" onclick="xls('inventory')">⬇ Excel</button>
+    </div></div>
+  <div class="metrics" id="inv-metrics"></div>
+  <div class="g2">
+    <div class="card"><div class="card-hd"><div class="card-title">Stock Movement Ledger</div></div>
+      <div class="tw" style="max-height:480px;overflow-y:auto"><table><thead><tr>
+        <th>Date</th><th>Description</th><th>Ref</th><th>Account / Product</th>
+        <th class="num">In (units)</th><th class="num">Out (units)</th>
+        <th class="num">Balance (units)</th><th class="num">Unit Cost (?)</th><th class="num">Value (?)</th>
+      </tr></thead><tbody id="inv-table"><tr><td colspan="9" style="text-align:center;padding:24px;color:var(--text3)">No inventory entries yet. Post Purchase transactions with a qty value to see data here.</td></tr></tbody></table></div></div>
+    <div class="card"><div class="card-hd"><div class="card-title">Inventory Level Trend</div></div>
+      <div style="position:relative;height:300px"><canvas id="inv-chart"></canvas></div></div>
+  </div>
+</div>
+</main>
+
+
+<!-- AGENT MODAL -->
+<div class="overlay" id="agent-modal">
+  <div class="modal" style="max-width:500px">
+    <div class="modal-hd"><h2 id="agent-modal-title">Add Agent / Partner</h2>
+      <button class="modal-x" onclick="closeModal('agent-modal')">✕</button></div>
+    <input type="hidden" id="ag-id">
+    <div class="fgrid c2" style="margin-bottom:11px">
+      <div class="fg"><label>Name</label><input type="text" id="ag-name" placeholder="e.g. Juan Dela Cruz"></div>
+      <div class="fg"><label>Type</label>
+        <select id="ag-type"><option value="Agent">Sales Agent</option><option value="Partner">Partner / Distributor</option>
+          <option value="Team">Team</option><option value="Customer">Customer</option>
+          <option value="Supplier">Supplier</option><option value="Other">Other</option></select></div>
+    </div>
+    <div class="fgrid c2" style="margin-bottom:11px">
+      <div class="fg"><label>Contact / Phone</label><input type="text" id="ag-contact" placeholder="+63 9XX XXX XXXX"></div>
+      <div class="fg"><label>Email</label><input type="email" id="ag-email" placeholder="agent@email.com"></div>
+    </div>
+    <div class="fg" style="margin-bottom:11px"><label>Ref Tag -- use this in journal entry Ref field to link transactions</label>
+      <input type="text" id="ag-ref" placeholder="e.g. JUAN, COSMIC, AGENT01 (short, no spaces)"></div>
+    <div class="fg" style="margin-bottom:14px"><label>Notes</label>
+      <textarea id="ag-notes" rows="2" placeholder="Territory, products, payment terms..." style="resize:vertical;font-family:inherit;font-size:12.5px;padding:7px 10px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);width:100%;outline:none"></textarea></div>
+    <div class="modal-ft">
+      <button class="btn btn-sm" onclick="closeModal('agent-modal')">Cancel</button>
+      <button class="btn btn-primary btn-sm" onclick="saveAgent()">💾 Save Agent</button>
+    </div>
+  </div>
+</div>
+
+<!-- EDIT MODAL -->
+<div class="overlay" id="edit-modal" style="align-items:flex-start;padding-top:40px">
+  <div class="modal" style="max-width:780px;width:95%;max-height:88vh;overflow-y:auto">
+    <div class="modal-hd" style="position:sticky;top:0;z-index:2;background:var(--surface)">
+      <h2 id="em-title">Edit Transaction</h2>
+      <button class="modal-x" onclick="closeModal('edit-modal')">✕</button>
+    </div>
+    <input type="hidden" id="em-txn-key">
+    <div class="fgrid c2" style="margin-bottom:12px">
+      <div class="fg"><label>Date</label><input type="date" id="em-date"></div>
+      <div class="fg"><label>Type</label>
+        <select id="em-type" onchange="toggleEMAgent(this.value,'')">
+          <option value="SALES">Sale</option><option value="PURCHASES">Purchase</option>
+          <option value="COLLECTION">Collection</option><option value="SALARIES & WAGES">Salary</option>
+          <option value="OPERATING EXPENSES, AMORTIZATION & DEPRECIATION">Opex</option>
+          <option value="CAPITAL & ADVANCES FROM SHAREHOLDERS">Capital</option>
+          <option value="FUND TRANSFER">Fund Transfer</option><option value="INTEREST EARNED">Interest</option>
+        </select>
+      </div>
+    </div>
+    <div class="fgrid c2" style="margin-bottom:12px">
+      <div class="fg"><label>Description / Memo</label><input type="text" id="em-desc"></div>
+      <div class="fg"><label>Reference #</label><input type="text" id="em-ref" placeholder="e.g. INV-001"></div>
+    </div>
+    <div class="fg" id="em-agent-row" style="margin-bottom:12px;display:none">
+      <label id="em-agent-label">Customer / Supplier</label>
+      <select id="em-agent" style="font-size:13px;padding:7px 11px;border:1px solid var(--border);border-radius:var(--rs);background:var(--surface);color:var(--text);font-family:inherit;outline:none;width:100%">
+        <option value="">-- Select partner --</option>
+      </select>
+    </div>
+
+    <!-- Lines header -->
+    <div style="display:grid;grid-template-columns:2fr 90px 110px 110px 70px 36px;gap:6px;padding:5px 8px;background:var(--surface2);border-radius:6px 6px 0 0;border:1px solid var(--border)">
+      <div style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase">Account</div>
+      <div style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase">Qty</div>
+      <div style="font-size:10px;font-weight:700;color:var(--accent);text-transform:uppercase">Debit (?)</div>
+      <div style="font-size:10px;font-weight:700;color:var(--red);text-transform:uppercase">Credit (?)</div>
+      <div style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase">Notes</div>
+      <div></div>
+    </div>
+    <div id="em-lines-body" style="border:1px solid var(--border);border-top:none;border-radius:0 0 6px 6px;margin-bottom:10px"></div>
+
+    <!-- Totals + balance -->
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px">
+      <button class="btn btn-sm" onclick="addEMLine()" style="font-size:11px">＋ Add Line</button>
+      <div style="display:flex;gap:16px;align-items:center;font-size:12px">
+        <span>Total DR: <strong id="em-total-dr" style="color:var(--accent);font-family:'IBM Plex Mono',monospace">?0.00</strong></span>
+        <span>Total CR: <strong id="em-total-cr" style="color:var(--red);font-family:'IBM Plex Mono',monospace">?0.00</strong></span>
+        <span id="em-balance-status" style="font-weight:700"></span>
+      </div>
+    </div>
+
+    <div class="modal-ft" style="position:sticky;bottom:0;background:var(--surface);border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
+      <button class="btn btn-red btn-sm" onclick="deleteEMTxn()">🗑 Delete Transaction</button>
+      <button class="btn btn-sm" onclick="closeModal('edit-modal')">Cancel</button>
+      <button class="btn btn-primary btn-sm" onclick="saveEditModal()">💾 Save Changes</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toasts"></div>
+<?!= include('JavaScript') ?>
+<?!= include('JavaScript2') ?>
+<?!= include('JavaScript3') ?>
+<?!= include('JavaScript4') ?>
+<?!= include('JavaScript5') ?>
+<?!= include('JavaScript6') ?>
+</body>
+</html>

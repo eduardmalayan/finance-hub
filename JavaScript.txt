@@ -1,0 +1,313 @@
+<script>
+
+// =
+// GOOGLE SHEETS SYNC
+// = Paste your Apps Script Web App URL below after deployment
+// =
+let SHEETS_URL = 'WEBAPP';
+let SHEETS_USER = '';  // set from Google sign-in info
+let _syncPending = false;
+let _syncTimer = null;
+let _syncing = false;
+
+// = Show sync status in sidebar footer
+function setSyncStatus(msg, color='rgba(255,255,255,.35)'){
+  const el=document.getElementById('sf-saved');
+  if(el){el.textContent=msg;el.style.color=color;}
+}
+
+// = Debounced save -- waits 1.5s after last change then syncs
+function saveLS(){
+  // Always keep localStorage as local backup
+  try{
+    localStorage.setItem('finhub_entries', JSON.stringify(newEntries.slice(-3000)));
+    localStorage.setItem('finhub_agents', JSON.stringify(AGENTS));
+    localStorage.setItem('finhub_class', JSON.stringify(CLASSIFICATIONS));
+    localStorage.setItem('finhub_settings', JSON.stringify(SETTINGS));
+    localStorage.setItem('finhub_bank_statements', JSON.stringify(getBankStatements()));
+  }catch(ex){}
+
+  // Web App
+  setSyncStatus('... Saving...','#fbbf24');
+  _syncPending=true;
+  clearTimeout(_syncTimer);
+  _syncTimer=setTimeout(()=>syncToSheets(),1500);
+}
+
+// = Push all data to Google Sheets (chunked to avoid URL length limits)
+async function syncToSheets(silent=false){
+  if(_loadingFromSheets){console.warn('Skipping sync - load in progress');return;}
+  if(!SHEETS_URL){
+    if(!silent) toast('Set your Google Sheets URL in Settings first','warn');
+    return;
+  }
+  if(_syncing){setSyncStatus('... Sync in progress...','#fbbf24');return;}
+  _syncing=true;
+  setSyncStatus('... Syncing to Sheets...','#fbbf24');
+
+  async function sendChunk(chunkObj){
+    return new Promise((res,rej)=>google.script.run
+      .withSuccessHandler(r=>r&&r.ok?res(r):rej(new Error(r&&r.error||'Save failed')))
+      .withFailureHandler(rej)
+      .clientSave(JSON.stringify(chunkObj)));
+  }
+
+  const user = SHEETS_USER || SETTINGS.name || 'unknown';
+
+  // Strip logo from settings -- base64 image data bloats the URL and causes sync failures
+  const settingsNoLogo={...SETTINGS};
+  delete settingsNoLogo.logo;
+
+  try{
+    // Chunk 1: settings only
+    await sendChunk({ user, settings: settingsNoLogo });
+
+    // Chunk 2: classifications
+    await sendChunk({ user, classifications: CLASSIFICATIONS });
+
+    // Chunk 3: agents -- split into batches of 5 to stay under URL limit
+    const AGENT_BATCH=5;
+    if(AGENTS.length>0){
+      for(let i=0;i<AGENTS.length;i+=AGENT_BATCH){
+        await sendChunk({ user, agents: AGENTS.slice(i,i+AGENT_BATCH), agentsAppend: i>0 });
+      }
+    }
+
+    // Chunk 4: bank recon -- always send (even empty) so AppScript clears stale sheet rows
+    const reconData=getBankStatements();
+    await sendChunk({ user, recon: reconData || [] });
+
+    // Chunk 5+: entries -- send in batches of 150 rows
+    // IMPORTANT: only send if we have entries - never send empty to avoid wiping sheet
+    const BATCH=150;
+    if(newEntries.length>0){
+      for(let i=0;i<newEntries.length;i+=BATCH){
+        const isFirst=(i===0);
+        await sendChunk({ user, entries: newEntries.slice(i,i+BATCH), append: !isFirst });
+      }
+    }
+
+    _syncPending=false;
+    setSyncStatus('OK Synced . '+new Date().toLocaleTimeString(),'#4ade80');
+    if(!silent) toast('Saved to Google Sheets v','ok');
+  }catch(err){
+    setSyncStatus('! Sync failed -- data saved locally','#f87171');
+    if(!silent) toast('Sheets sync failed: '+err.message,'err');
+    console.warn('Sheets sync error:',err);
+  }finally{
+    _syncing=false;
+  }
+}
+
+// = Pull all data from Google Sheets
+let _loadingFromSheets=false;
+async function loadFromSheets(){
+  if(_syncing){return false;}
+  _loadingFromSheets=true;
+  setSyncStatus('... Loading from Sheets...','#fbbf24');
+  // Retry up to 3 times with increasing delay
+  let lastErr;
+  for(let attempt=1;attempt<=3;attempt++){
+    try{
+      if(attempt>1){setSyncStatus('... Retrying ('+attempt+'/3)...','#fbbf24');await new Promise(r=>setTimeout(r,attempt*1500));}
+      const json=await new Promise((res,rej)=>{
+        const t=setTimeout(()=>rej(new Error('Timeout after 20s')),20000);
+        google.script.run
+          .withSuccessHandler(r=>{clearTimeout(t);res(r);})
+          .withFailureHandler(e=>{clearTimeout(t);rej(e);})
+          .clientLoadAll();
+      });
+      if(!json) throw new Error('Server returned null');
+      // clientLoadAll returns JSON string to avoid serialization issues
+      const parsed=(typeof json==='string')?JSON.parse(json):json;
+      if(!parsed.ok) throw new Error(parsed.error||'Load failed');
+      const d=parsed.data;
+
+    // Entries -- only overwrite if Sheets actually has data
+    if(d.entries && d.entries.length>0){
+      newEntries=d.entries.filter(r=>!r._base);
+      newEntries.forEach(r=>{
+        r.debit=parseFloat(r.debit)||0;
+        r.credit=parseFloat(r.credit)||0;
+        // Normalize date: strip time portion if present (e.g. '2025-03-20T16:00:00.000Z' -> '2025-03-20')
+        if(r.date&&r.date.length>10)r.date=r.date.slice(0,10);
+        LEDGER.push({...r,_base:false});
+      });
+      try{localStorage.setItem('finhub_entries',JSON.stringify(newEntries));}catch(ex){}
+    }
+    // Settings -- merge, preserve local logo (not stored in Sheets)
+    if(d.settings && Object.keys(d.settings).length>0){
+      const logo=SETTINGS.logo;
+      SETTINGS={...SETTINGS,...d.settings,logo};
+      ['vatRate','taxRate'].forEach(k=>{if(SETTINGS[k])SETTINGS[k]=parseFloat(SETTINGS[k]);});
+      try{localStorage.setItem('finhub_settings',JSON.stringify(SETTINGS));}catch(ex){}
+    }
+    // Classifications
+    if(d.classifications && Object.keys(d.classifications).length>0){
+      CLASSIFICATIONS={...DEFAULT_CLASSIFICATIONS,...d.classifications};
+      try{localStorage.setItem('finhub_class',JSON.stringify(CLASSIFICATIONS));}catch(ex){}
+    }
+    // Agents -- only overwrite if Sheets has agents (prevents wiping unsaved local agents)
+    if(d.agents && d.agents.length>0){
+      AGENTS=d.agents;
+      try{localStorage.setItem('finhub_agents',JSON.stringify(AGENTS));}catch(ex){}
+    }
+    // Recon -- strip phantom "initial deposit" entries that may exist in old sheets
+    if(d.recon && d.recon.length>0){
+      const cleanRecon = d.recon.filter(s=>{
+        const desc=(s.desc||s.description||'').toLowerCase().trim();
+        return desc !== 'initial deposit' && desc !== 'initialdeposit' && desc !== 'initial balance';
+      });
+      try{localStorage.setItem('finhub_bank_statements',JSON.stringify(cleanRecon));}catch(ex){}
+    }
+    setSyncStatus('OK Loaded . '+new Date().toLocaleTimeString(),'#4ade80');
+    console.log('[FinHub] Sheets load OK. LEDGER:',LEDGER.length,'entries:',newEntries.length);
+    try{updateFooter();}catch(e){}
+    _loadingFromSheets=false;
+    return true;
+    }catch(err){
+      lastErr=err;
+      console.warn('Sheets load attempt '+attempt+' failed:',err.message||err);
+    }
+  } // end retry loop
+  _loadingFromSheets=false;
+  setSyncStatus('! Could not load from Sheets','#f87171');
+  console.warn('Sheets load error after 3 attempts:',lastErr);
+  return false;
+}
+
+// = Load: try Sheets first, fall back to localStorage
+async function loadLS(){
+  // Always load localStorage first as instant baseline
+  try{
+    const saved=JSON.parse(localStorage.getItem('finhub_entries')||'[]');
+    const overrides={};const genuineNew=[];
+    saved.forEach(r=>{if(r._override&&r._id!==undefined)overrides[r._id]=r;else genuineNew.push(r);});
+    LEDGER.forEach((r,i)=>{if(overrides[r._id])LEDGER[i]={...overrides[r._id],_base:true};});
+    Object.values(overrides).forEach(r=>newEntries.push({...r}));
+    genuineNew.forEach(r=>{LEDGER.push({...r,_base:false,_txnId:r._txnId||null});newEntries.push({...r,_txnId:r._txnId||null});});
+    const c=JSON.parse(localStorage.getItem('finhub_class')||'null');
+    if(c)CLASSIFICATIONS={...DEFAULT_CLASSIFICATIONS,...c};
+    const sv=JSON.parse(localStorage.getItem('finhub_settings')||'null');
+    if(sv)SETTINGS={...SETTINGS,...sv};
+    const ag=JSON.parse(localStorage.getItem('finhub_agents')||'null');
+    if(ag)AGENTS=ag;
+  }catch(err){console.warn('loadLS local:',err);}
+
+}
+
+function saveClass(){
+  try{localStorage.setItem('finhub_class',JSON.stringify(CLASSIFICATIONS));}catch(e){}
+  if(SHEETS_URL){clearTimeout(_syncTimer);_syncTimer=setTimeout(()=>syncToSheets(true),1500);}
+}
+
+// = Ping to check if URL is valid
+async function pingSheets(){
+  try{
+    const j=await new Promise((res,rej)=>google.script.run.withSuccessHandler(res).withFailureHandler(rej).clientPing());
+    return j&&j.ok===true;
+  }catch(e){return false;}
+}
+
+
+// = DATA & STATE
+const P=n=>n===0||n===null||n===undefined?'\u2014':'\u20B1'+Number(n).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2});
+const R=(n,d=2)=>Math.round(n*(10**d))/(10**d);
+const tod=()=>new Date().toISOString().split('T')[0];
+const fmtD=d=>{try{return new Date(d+'T00:00').toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'})}catch(e){return d}};
+const ym=(d)=>d?d.slice(0,7):'';
+
+const BASE_LEDGER=[];
+
+// = Default account classifications (user can override/extend)
+const DEFAULT_CLASSIFICATIONS = {
+  'Revenue':{'class':'Revenue','sub':'Operating Revenue','normal':'Credit'},
+  'Cost of Goods Sold':{'class':'COGS','sub':'Direct Cost','normal':'Debit'},
+  'Accounts Receivables - Customer':{'class':'Asset','sub':'Current Asset','normal':'Debit'},
+  'Cash - EWB':{'class':'Asset','sub':'Current Asset','normal':'Debit'},
+  'Cash - RCV':{'class':'Asset','sub':'Current Asset','normal':'Debit'},
+  'Purchases - Memphis':{'class':'Asset','sub':'Current Asset','normal':'Debit'},
+  'Purchases - Bonus':{'class':'Asset','sub':'Current Asset','normal':'Debit'},
+  'Input VAT':{'class':'Asset','sub':'Current Asset','normal':'Debit'},
+  'Computer Equipment':{'class':'Asset','sub':'Non-Current Asset','normal':'Debit'},
+  'Accumulated Depreciation':{'class':'Contra','sub':'Non-Current Asset','normal':'Credit'},
+  'CWT':{'class':'Asset','sub':'Current Asset','normal':'Debit'},
+  'Advances to Shareholders':{'class':'Asset','sub':'Current Asset','normal':'Debit'},
+  'Accounts Payable - Supplier':{'class':'Liability','sub':'Current Liability','normal':'Credit'},
+  'Accounts Payable - Customer':{'class':'Liability','sub':'Current Liability','normal':'Credit'},
+  'Output VAT':{'class':'Liability','sub':'Current Liability','normal':'Credit'},
+  'Accrued Expenses':{'class':'Liability','sub':'Current Liability','normal':'Credit'},
+  'SSS Contribution Payable':{'class':'Liability','sub':'Current Liability','normal':'Credit'},
+  'PHIC Contribution Payable':{'class':'Liability','sub':'Current Liability','normal':'Credit'},
+  'HDMF Contribution Payable':{'class':'Liability','sub':'Current Liability','normal':'Credit'},
+  'Income Tax Payable':{'class':'Liability','sub':'Current Liability','normal':'Credit'},
+  'Advances from Shareholders':{'class':'Liability','sub':'Current Liability','normal':'Credit'},
+  'Share Capital':{'class':'Equity','sub':"Owner's Equity",'normal':'Credit'},
+  'Retained Earnings':{'class':'Equity','sub':"Owner's Equity",'normal':'Credit'},
+  'Interest Income':{'class':'Revenue','sub':'Other Income','normal':'Credit'},
+  'Salaries & Wages - Basic':{'class':'Expense','sub':'Payroll','normal':'Debit'},
+  'Salaries & Wages - Contributions':{'class':'Expense','sub':'Payroll','normal':'Debit'},
+  'Salaries & Wages - Overtime':{'class':'Expense','sub':'Payroll','normal':'Debit'},
+  'Salaries & Wages - 13th month pay':{'class':'Expense','sub':'Payroll','normal':'Debit'},
+  'Professional Fees':{'class':'Expense','sub':'Administrative','normal':'Debit'},
+  'Bank Charge':{'class':'Expense','sub':'Administrative','normal':'Debit'},
+  'Representation':{'class':'Expense','sub':'Administrative','normal':'Debit'},
+  'Taxes & Licenses':{'class':'Expense','sub':'Tax','normal':'Debit'},
+  'Supplies Expense':{'class':'Expense','sub':'Operating Expense','normal':'Debit'},
+  'Transportation and Travel':{'class':'Expense','sub':'Operating Expense','normal':'Debit'},
+  'Rent Expense':{'class':'Expense','sub':'Operating Expense','normal':'Debit'},
+  'Notarial Fee':{'class':'Expense','sub':'Administrative','normal':'Debit'},
+  'Depreciation Expense':{'class':'Expense','sub':'Operating Expense','normal':'Debit'},
+  'Provision for income tax':{'class':'Expense','sub':'Tax','normal':'Debit'},
+  'Provision for Income Tax':{'class':'Expense','sub':'Tax','normal':'Debit'},
+};
+
+// = State
+let LEDGER = BASE_LEDGER.map((r,i)=>({...r,_id:i,_base:true,notes:r.notes||''}));
+let newEntries = [];
+let CLASSIFICATIONS = {...DEFAULT_CLASSIFICATIONS};
+let AGENTS=[];
+let SETTINGS={name:'My Company',short:'',tin:'',industry:'',fyStart:'2026-01-01',fyEnd:'2026-12-31',addr:'',currency:'\u20B1',locale:'en-PH',vatRate:12,vatReg:'',taxRate:25,birForm:'2550Q',logo:null};
+let xlPending = [];
+let selCOA = null;
+let plMode = 'monthly';
+
+// Chart refs
+let cDashBar,cDashPie,cDashLine,cCF,cPL,cVAT,cAR;
+
+// = Load from localStorage
+
+
+
+// = HELPERS
+function ledgerRange(f,t){return LEDGER.filter(r=>r.date>=f&&r.date<=t);}
+function getRevenue(e){return e.filter(r=>r.account==='Revenue').reduce((s,r)=>s+r.credit,0);}
+function getCOGS(e){
+  const dr=e.filter(r=>r.account==='Cost of Goods Sold'&&r.debit>0).reduce((s,r)=>s+r.debit,0);
+  const cr=e.filter(r=>r.account==='Cost of Goods Sold'&&r.credit>0).reduce((s,r)=>s+r.credit,0);
+  return R(dr-cr);
+}
+const OPEX_SEC=['OPERATING EXPENSES, AMORTIZATION & DEPRECIATION','SALARIES & WAGES'];
+// Accounts excluded from Operating Expenses (balance-sheet, pass-through, or shown separately)
+const SKIP_ACCT=['Accrued Expenses','Input VAT','Cash - EWB','Cash - RCV','CWT','Output VAT',
+  'Income Tax Payable','Accumulated Depreciation','Accounts Payable - Customer',
+  'Accounts Payable - Supplier','Revenue','Cost of Goods Sold',
+  'Accounts Receivables - Customer','Purchases - Memphis','Purchases - Bonus',
+  'SSS Contribution Payable','PHIC Contribution Payable','HDMF Contribution Payable',
+  'Advances from Shareholders','Advances to Shareholders','Share Capital',
+  'Retained Earnings','Computer Equipment','Interest Income',
+  // Shown separately below EBITDA in P&L (not inside Operating Expenses)
+  'Depreciation Expense','Provision for income tax','Provision for Income Tax'];
+
+// Returns true if an account should be treated as an operating expense line
+function isOpexAccount(account){
+  // 1. If user has classified it as Expense -- always include
+  const cl = classify(account);
+  if(cl && cl.class === 'Expense') return true;
+  // 2. Fallback: check DEF_CLASS
+  if(DEF_CLASS[account] && DEF_CLASS[account].cls === 'Expense') return true;
+  return false;
+}
+
+
+</script>

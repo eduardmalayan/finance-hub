@@ -1,0 +1,466 @@
+<script>
+function confirmDel(id){
+  // Legacy: single-line delete (base entries or orphan lines)
+  if(!confirm('Delete this entry?'))return;
+  const r=LEDGER.find(e=>e._id===id);
+  if(r && r._txnId){
+    // It has a txnId -- open the full transaction edit modal instead
+    closeModal('edit-modal');
+    openEditModal(r._txnId);
+    toast('This entry is part of a transaction -- edit or delete the full transaction here','warn');
+    return;
+  }
+  LEDGER=LEDGER.filter(e=>e._id!==id);newEntries=newEntries.filter(e=>e._id!==id);
+  saveLS();toast('Entry deleted','warn');
+  renderJournal();renderAETable();renderCOA();renderDash();renderTB();renderSCE();updateFooter();
+}
+function closeModal(id){document.getElementById(id).classList.remove('open');}
+
+// = ACCOUNT CLASSIFIER
+function addAcctTitle(){
+  const name=document.getElementById('ac-name').value.trim();
+  if(!name){toast('Enter an account name','err');return;}
+  CLASSIFICATIONS[name]={class:document.getElementById('ac-class').value,sub:document.getElementById('ac-sub').value,normal:document.getElementById('ac-normal').value};
+  saveClass();renderClassifier();populateAccountSelect();
+  document.getElementById('ac-name').value='';
+  toast('Account added: '+name,'ok');
+}
+function saveClassifier(){saveClass();toast('Classifications saved','ok');}
+function renderClassifier(){
+  const tb=document.getElementById('classifier-table');if(!tb)return;
+  const srch=(document.getElementById('ac-filter')?.value||'').toLowerCase();
+  const filterClass=document.getElementById('ac-filter-class')?.value||'';
+  const entries=Object.entries(CLASSIFICATIONS).filter(([k,v])=>{
+    if(srch&&!k.toLowerCase().includes(srch))return false;
+    if(filterClass&&v.class!==filterClass)return false;
+    return true;
+  }).sort((a,b)=>a[0].localeCompare(b[0]));
+  if(!entries.length){tb.innerHTML='<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text3)">No classifications found.</td></tr>';return;}
+  tb.innerHTML=entries.map(([k,v])=>`<tr>
+    <td style="font-weight:500">${k}</td>
+    <td><span class="badge" style="background:var(--surface2);color:var(--text2)">${v.class}</span></td>
+    <td style="color:var(--text3);font-size:12px">${v.sub}</td>
+    <td><span class="badge ${v.normal==='Debit'?'b-purchase':'b-sale'}">${v.normal}</span></td>
+    <td style="font-size:11px;color:var(--text3)">${DEFAULT_CLASSIFICATIONS[k]?'System':'Custom'}</td>
+    <td class="no-print" style="white-space:nowrap">
+      <button class="icon-btn" onclick="editClassifier('${k.replace(/'/g,"\\'")}')">Edit</button>
+      ${!DEFAULT_CLASSIFICATIONS[k]?`<button class="icon-btn del" onclick="delClassifier('${k.replace(/'/g,"\\'")}')"></button>`:''}
+    </td>
+  </tr>`).join('');
+}
+function editClassifier(name){
+  document.getElementById('ac-name').value=name;
+  const cl=CLASSIFICATIONS[name];
+  if(cl){document.getElementById('ac-class').value=cl.class;document.getElementById('ac-sub').value=cl.sub;document.getElementById('ac-normal').value=cl.normal;}
+  document.getElementById('ac-name').scrollIntoView({behavior:'smooth'});
+  document.getElementById('ac-name').focus();
+}
+function delClassifier(name){
+  if(!confirm(`Remove classification for "${name}"?`))return;
+  delete CLASSIFICATIONS[name];saveClass();renderClassifier();toast('Classification removed','warn');
+}
+
+// = IMPORT EXCEL
+let xlRaw=[];
+function xlDrop(e){e.preventDefault();document.getElementById('xl-zone').classList.remove('drag');if(e.dataTransfer.files[0])xlProcess(e.dataTransfer.files[0]);}
+function xlUpload(e){if(e.target.files[0])xlProcess(e.target.files[0]);}
+function xlProcess(file){
+  const reader=new FileReader();
+  reader.onload=ev=>{
+    try{
+      const wb=XLSX.read(ev.target.result,{type:'array',cellDates:true});
+      const ws=wb.Sheets[wb.SheetNames[0]];
+      xlRaw=XLSX.utils.sheet_to_json(ws,{defval:'',raw:false});
+      const cols=xlRaw.length?Object.keys(xlRaw[0]):[];
+      document.getElementById('xl-preview').style.display='block';
+      document.getElementById('xl-thead').innerHTML='<tr>'+cols.map(c=>`<th>${c}</th>`).join('')+'</tr>';
+      document.getElementById('xl-tbody').innerHTML=xlRaw.slice(0,10).map(r=>'<tr>'+cols.map(c=>`<td>${r[c]}</td>`).join('')+'</tr>').join('');
+      document.getElementById('xl-count').textContent=`${xlRaw.length} rows found`;
+    }catch(err){toast('Error reading file: '+err.message,'err');}
+  };
+  reader.readAsArrayBuffer(file);
+}
+function xlImport(){
+  let n=0;
+  xlRaw.forEach(row=>{
+    const date=row.Date||row.date||row.DATE||'';
+    let ds=typeof date==='string'?date.slice(0,10):date instanceof Date?date.toISOString().slice(0,10):'';
+    if(!ds.match(/\d{4}-\d{2}-\d{2}/))return;
+    const dr=parseFloat(row.Debit||row.debit||row.DR||0)||0;
+    const cr=parseFloat(row.Credit||row.credit||row.CR||0)||0;
+    const acct=String(row.Account||row.account||row.ACCOUNT||'Other');
+    const desc=String(row.Description||row.description||row.Desc||row.desc||'Imported entry');
+    const sec=String(row.Section||row.section||row.Type||row.type||'OPERATING EXPENSES, AMORTIZATION & DEPRECIATION');
+    const notes=String(row.Notes||row.notes||row.Reference||row.reference||'');
+    const qty=parseFloat(row.Qty||row.qty||0)||null;
+    const entry={date:ds,desc,account:acct,section:sec,debit:R(dr),credit:R(cr),qty,notes,_id:Date.now()+n,_base:false};
+    LEDGER.push(entry);newEntries.push(entry);n++;
+  });
+  saveLS();updateFooter();
+  document.getElementById('xl-preview').style.display='none';
+  toast(`${n} entries imported from Excel`,'ok');
+}
+
+// = IMPORT SCAN (AI)
+function imgDrop(e){e.preventDefault();document.getElementById('img-zone').classList.remove('drag');if(e.dataTransfer.files[0])imgProcess(e.dataTransfer.files[0]);}
+function imgUpload(e){if(e.target.files[0])imgProcess(e.target.files[0]);}
+function imgProcess(file){
+  const reader=new FileReader();
+  reader.onload=ev=>{
+    const src=ev.target.result;
+    document.getElementById('img-preview').style.display='block';
+    document.getElementById('img-thumb').src=src;
+    document.getElementById('img-status').textContent='\u1F50D Sending to AI for extraction...';
+    document.getElementById('img-form').style.display='none';
+    scanWithAI(src,file.type);
+  };
+  reader.readAsDataURL(file);
+}
+async function scanWithAI(b64url,mimeType){
+  const statusEl=document.getElementById('img-status');
+  try{
+    const b64=b64url.split(',')[1];
+    const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:800,messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:mimeType||'image/jpeg',data:b64}},{type:'text',text:`You are an accounting assistant for the company. Extract journal entry data from this receipt/invoice/OR image.
+
+Respond ONLY with a JSON object (no markdown, no backticks):
+{
+  "date": "YYYY-MM-DD",
+  "description": "short description",
+  "account": "most appropriate account name from: Revenue, Cost of Goods Sold, Accounts Receivables - Customer, Cash - EWB, Purchases - Memphis, Purchases - Bonus, Input VAT, Output VAT, Accounts Payable - Supplier, Salaries & Wages - Basic, Professional Fees, Bank Charge, Representation, Taxes & Licenses, Supplies Expense, Transportation and Travel, Rent Expense, Notarial Fee, Depreciation Expense, Other",
+  "debit": number or 0,
+  "credit": number or 0,
+  "notes": "invoice or reference number if visible"
+}
+
+If you cannot extract reliably, return {"error": "description of issue"}`}]}]})});
+    const data=await res.json();
+    const txt=data.content?.[0]?.text||'{}';
+    const parsed=JSON.parse(txt.replace(/```json|```/g,'').trim());
+    if(parsed.error){statusEl.textContent='!\uFE0F '+parsed.error+' -- fill in manually below.';document.getElementById('img-form').style.display='block';return;}
+    statusEl.textContent='OK Extracted! Review and confirm below.';
+    document.getElementById('sc-date').value=parsed.date||tod();
+    document.getElementById('sc-account').value=parsed.account||'';
+    document.getElementById('sc-desc').value=parsed.description||'';
+    document.getElementById('sc-dr').value=parsed.debit||'';
+    document.getElementById('sc-cr').value=parsed.credit||'';
+    document.getElementById('img-form').style.display='block';
+  }catch(err){statusEl.textContent='!\uFE0F AI unavailable. Fill in manually below.';document.getElementById('img-form').style.display='block';}
+}
+function scanConfirm(){
+  const date=document.getElementById('sc-date').value||tod();
+  const desc=document.getElementById('sc-desc').value||'Scanned entry';
+  const account=document.getElementById('sc-account').value||'Supplies Expense';
+  const dr=parseFloat(document.getElementById('sc-dr').value)||0;
+  const cr=parseFloat(document.getElementById('sc-cr').value)||0;
+  const type=document.getElementById('sc-type').value;
+  const entry={date,desc,account,section:type,debit:R(dr),credit:R(cr),qty:null,notes:'Imported via receipt scan',_id:Date.now(),_base:false};
+  LEDGER.push(entry);newEntries.push(entry);
+  saveLS();updateFooter();
+  document.getElementById('img-preview').style.display='none';
+  toast('Receipt entry added to ledger','ok');
+}
+function dlTemplate(){
+  const t=[{Date:'2026-05-15',Description:'Sample sale entry',Account:'Revenue',Section:'SALES',Debit:0,Credit:100000,Qty:2,Notes:'Invoice 001'},{Date:'2026-05-15',Description:'Sample expense',Account:'Supplies Expense',Section:'OPERATING EXPENSES, AMORTIZATION & DEPRECIATION',Debit:5000,Credit:0,Qty:'',Notes:'OR-12345'}];
+  const ws=XLSX.utils.json_to_sheet(t);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Template');XLSX.writeFile(wb,'Import_Template.xlsx');
+  toast('Template downloaded','ok');
+}
+
+// = EXPORT
+function getExportData(type){
+  if(type==='journal')return LEDGER.map(r=>({Date:r.date,Description:r.desc,Account:r.account,Classification:classify(r.account).class,SubCategory:classify(r.account).sub,Type:r.section,Debit:r.debit,Credit:r.credit,Qty:r.qty||'',Notes:r.notes||'',Source:r._base?'Base':'New'}));
+  if(type==='new')return newEntries.map(r=>({Date:r.date,Description:r.desc,Account:r.account,Type:r.section,Debit:r.debit,Credit:r.credit,Notes:r.notes||''}));
+  if(type==='pl')return getMonthlyPL().map(m=>({Month:m.m,Revenue:R(m.rev),COGS:R(m.cogs),'Gross Profit':R(m.rev-m.cogs),'Op Expenses':R(m.opex),'Net Profit':R(m.rev-m.cogs-m.opex)}));
+  if(type==='tb'){const e=ledgerRange(document.getElementById('tb-from')?.value||'2025-03-01',document.getElementById('tb-to')?.value||'2026-04-30');const a={};e.forEach(r=>{if(!a[r.account])a[r.account]={Account:r.account,Classification:classify(r.account).class,Sub:classify(r.account).sub,Debit:0,Credit:0};a[r.account].Debit+=r.debit;a[r.account].Credit+=r.credit;});return Object.values(a).map(r=>({...r,Balance:r.Debit-r.Credit}));}
+  if(type==='vat'){const mpl=getMonthlyPL();return mpl.map(m=>{const e=ledgerRange(m.m+'-01',m.m+'-31');return{Month:m.m,'Output VAT':R(e.filter(r=>r.account==='Output VAT').reduce((s,r)=>s+r.credit,0)),'Input VAT':R(e.filter(r=>r.account==='Input VAT').reduce((s,r)=>s+r.debit,0))};});}
+  if(type==='bs'){const bals={};LEDGER.forEach(r=>{if(!bals[r.account])bals[r.account]={acct:r.account,dr:0,cr:0};bals[r.account].dr+=r.debit;bals[r.account].cr+=r.credit;});return Object.values(bals).map(b=>({Account:b.acct,Classification:classify(b.acct).class,Debit:R(b.dr),Credit:R(b.cr),NetBalance:R(b.dr-b.cr)}));}
+  if(type==='cf'){const cashAccts=['Cash - EWB','Cash - RCV','Cash','Petty Cash'];const closingCash=R(LEDGER.filter(r=>cashAccts.includes(r.account)).reduce((s,r)=>s+r.debit-r.credit,0));const mpl=getMonthlyPL();const netIncome=R(mpl.reduce((s,m)=>s+(m.np||0),0));const dep=R(LEDGER.filter(r=>r.account==='Depreciation Expense'&&r.debit>0).reduce((s,r)=>s+r.debit,0));return [{Activity:'Net Income',Amount:netIncome},{Activity:'Depreciation',Amount:dep},{Activity:'Closing Cash',Amount:closingCash}];}
+  if(type==='ar')return LEDGER.filter(r=>r.account.toLowerCase().includes('receivable')&&r.debit>0).map(r=>({Date:r.date,Account:r.account,Description:r.desc,Amount:r.debit}));
+  if(type==='recon'){const acct=document.getElementById('recon-acct')?.value||'';const stmts=getBankStatements().filter(s=>s.acct===acct);return stmts.map(s=>({Date:s.date,Account:s.acct,Description:s.desc||s.description||'',Deposit:s.deposit||0,Withdrawal:s.withdrawal||0}));}
+  if(type==='coa')return Object.entries(CLASSIFICATIONS).map(([k,v])=>({Account:k,Classification:v.class,SubCategory:v.sub,NormalBalance:v.normal}));
+  if(type==='classifier')return Object.entries(CLASSIFICATIONS).map(([k,v])=>({Account:k,Classification:v.class,SubCategory:v.sub,NormalBalance:v.normal}));
+  return[];
+}
+function xls(type){
+  const data=getExportData(type);
+  if(!data.length){toast('No data to export','warn');return;}
+  const ws=XLSX.utils.json_to_sheet(data);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,type.toUpperCase());
+  XLSX.writeFile(wb,`${SETTINGS.short||'Company'}_${type}_${tod()}.xlsx`);toast('Excel downloaded','ok');
+}
+function csv(type){
+  const data=getExportData(type);if(!data.length){toast('No data','warn');return;}
+  const cols=Object.keys(data[0]);
+  const out=[cols.join(','),...data.map(r=>cols.map(c=>JSON.stringify(r[c]??'')).join(','))].join('\n');
+  const a=document.createElement('a');a.href='data:text/csv;charset=utf-8,'+encodeURIComponent(out);a.download=`${SETTINGS.short||'Company'}_${type}_${tod()}.csv`;a.click();
+  toast('CSV downloaded','ok');
+}
+
+// = SETTINGS
+
+
+
+
+
+// = TOAST
+function toast(msg,type=''){
+  const c=document.getElementById('toasts');const t=document.createElement('div');
+  t.className=`toast ${type}`;t.textContent=msg;c.appendChild(t);
+  setTimeout(()=>t.classList.add('show'),10);
+  setTimeout(()=>{t.classList.remove('show');setTimeout(()=>t.remove(),300);},2800);
+}
+
+
+// = BRANDING & SETTINGS =
+function applyBranding(){
+  const t=document.getElementById('tb-sub');if(t)t.textContent=SETTINGS.name+' . Finance Hub';
+  const co=document.getElementById('sb-co-name')||document.querySelector('.sb-co');if(co)co.textContent=SETTINGS.name;
+  const sub=document.getElementById('sb-co-sub')||document.querySelector('.sb-sub');
+  if(sub)sub.textContent='Finance Hub';
+  const initials=(SETTINGS.short||SETTINGS.name||'Co').substring(0,2).toUpperCase();
+  const txt=document.getElementById('sb-logo-text');const wrap=document.getElementById('sb-logo-img-wrap');
+  if(SETTINGS.logo){
+    [document.getElementById('logo-img'),document.getElementById('logo-img-settings')].forEach(img=>{if(img){img.src=SETTINGS.logo;img.style.display='block';}});
+    const placeholder=document.getElementById('logo-placeholder-text');if(placeholder)placeholder.style.display='none';
+    if(wrap)wrap.style.display='block';if(txt)txt.style.display='none';
+  }else{
+    if(txt){txt.style.display='flex';txt.textContent=initials;}if(wrap)wrap.style.display='none';
+    const si=document.getElementById('logo-img-settings');if(si)si.style.display='none';
+    const placeholder=document.getElementById('logo-placeholder-text');if(placeholder)placeholder.style.display='block';
+  }
+}
+function liveUpdateCompany(){
+  const name=document.getElementById('set-name')?.value||SETTINGS.name;
+  const short=document.getElementById('set-short')?.value||name;
+  const t=document.getElementById('tb-sub');if(t)t.textContent=name+' . Finance Hub';
+  const co=document.getElementById('sb-co-name')||document.querySelector('.sb-co');if(co)co.textContent=name;
+  if(!SETTINGS.logo){const txt=document.getElementById('sb-logo-text');if(txt)txt.textContent=(short||name).substring(0,2).toUpperCase();}
+}
+function loadSettingsPage(){
+  const sv=(id,val)=>{const el=document.getElementById(id);if(el)el.value=val||'';};
+  sv('set-name',SETTINGS.name);sv('set-short',SETTINGS.short);sv('set-tin',SETTINGS.tin);
+  sv('set-industry',SETTINGS.industry);sv('set-addr',SETTINGS.addr);
+  sv('set-fys',SETTINGS.fyStart);sv('set-fye',SETTINGS.fyEnd);sv('set-vat-reg',SETTINGS.vatReg);
+  if(document.getElementById('set-currency'))document.getElementById('set-currency').value=SETTINGS.currency||'\u20B1';
+  if(document.getElementById('set-locale'))document.getElementById('set-locale').value=SETTINGS.locale||'en-PH';
+  if(document.getElementById('set-vat'))document.getElementById('set-vat').value=SETTINGS.vatRate||12;
+  if(document.getElementById('set-tax-rate'))document.getElementById('set-tax-rate').value=SETTINGS.taxRate||25;
+  if(document.getElementById('set-bir-form'))document.getElementById('set-bir-form').value=SETTINGS.birForm||'2550Q';
+  if(SETTINGS.logo){const img=document.getElementById('logo-img-settings');if(img){img.src=SETTINGS.logo;img.style.display='block';}const ph=document.getElementById('logo-placeholder-text');if(ph)ph.style.display='none';}
+  // Sheets sync fields
+  // No URL in web app
+  renderUserMgmtTable();
+  renderSetAgentsTable();
+}
+function saveSettings(){
+  const gv=id=>document.getElementById(id)?.value||'';
+  SETTINGS.name=gv('set-name')||SETTINGS.name;SETTINGS.short=gv('set-short');
+  SETTINGS.tin=gv('set-tin');SETTINGS.industry=gv('set-industry');SETTINGS.addr=gv('set-addr');
+  SETTINGS.fyStart=gv('set-fys')||SETTINGS.fyStart;SETTINGS.fyEnd=gv('set-fye')||SETTINGS.fyEnd;
+  SETTINGS.currency=document.getElementById('set-currency')?.value||'\u20B1';
+  SETTINGS.locale=document.getElementById('set-locale')?.value||'en-PH';
+  SETTINGS.vatRate=parseFloat(gv('set-vat'))||12;SETTINGS.vatReg=gv('set-vat-reg');
+  SETTINGS.taxRate=parseFloat(gv('set-tax-rate'))||25;
+  SETTINGS.birForm=document.getElementById('set-bir-form')?.value||'2550Q';
+  // Save Sheets URL
+
+  // (Google Client ID removed - using PIN auth)
+  try{localStorage.setItem('finhub_settings',JSON.stringify(SETTINGS));}catch(ex){}
+  applyBranding();saveLS();toast('Settings saved v','ok');
+}
+function uploadLogo(event){
+  const file=event.target.files[0];if(!file)return;
+  const reader=new FileReader();
+  reader.onload=ev=>{SETTINGS.logo=ev.target.result;applyBranding();try{localStorage.setItem('finhub_settings',JSON.stringify(SETTINGS));}catch(ex){}toast('Logo updated v','ok');};
+  reader.readAsDataURL(file);
+}
+function removeLogo(){
+  SETTINGS.logo=null;applyBranding();
+  try{localStorage.setItem('finhub_settings',JSON.stringify(SETTINGS));}catch(ex){}
+  toast('Logo removed','warn');
+}
+async function testSheetsConnection_disabled(){
+  const url=(document.getElementById('set-sheets-url')?.value||'').trim();
+  const box=document.getElementById('sheets-status-box');
+  if(!url){if(box){box.style.display='block';box.style.background='var(--red-bg)';box.style.color='var(--red)';box.textContent='! Paste your Apps Script URL first.';}return;}
+  // SHEETS_URL not needed in web app
+  if(box){box.style.display='block';box.style.background='var(--amber-bg)';box.style.color='var(--amber)';box.textContent='... Testing connection...';}
+  const ok=await pingSheets();
+  if(box){
+    if(ok){box.style.background='var(--green-bg)';box.style.color='var(--green)';box.textContent='OK Connection successful! Your Google Sheet is ready.';}
+    else{box.style.background='var(--red-bg)';box.style.color='var(--red)';box.textContent='X Could not connect. Check the URL and make sure the Web App is deployed with "Anyone with Google Account" access.';}
+  }
+}
+async function pullFromSheets(){
+  toast('Pulling from Google Sheets...');
+  LEDGER=BASE_LEDGER.map((r,i)=>({...r,_id:i,_base:true,notes:r.notes||''}));
+  newEntries=[];CLASSIFICATIONS={...DEFAULT_CLASSIFICATIONS};AGENTS=[];
+  const ok=await loadFromSheets();
+  if(ok){applyBranding();JE_ACCT_LIST=getAccountList();updateFooter();renderDash();renderSCE();toast('Pulled latest data from Sheets v','ok');}
+  else{toast('Could not pull from Sheets','err');}
+}
+
+// = AGENTS =
+function renderAgents(){
+  const srch=(document.getElementById('ag-search')?.value||'').toLowerCase();
+  const now=new Date();
+  const tb=document.getElementById('ag-table');
+  if(!tb)return;
+
+  const list=AGENTS.filter(a=>!srch||a.name.toLowerCase().includes(srch)||(a.ref&&a.ref.toLowerCase().includes(srch)));
+
+  if(!list.length){
+    tb.innerHTML=`<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text3)">${AGENTS.length?'No matches found.':'No agents yet. Click + Add Agent to get started.'}</td></tr>`;
+    ['ag-ar-table','ag-ap-table'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--text3)">No agents to display.</td></tr>';});
+    return;
+  }
+
+  // Determine if agent is a customer, supplier, or both based on type field
+  const isCustomer = a => ['Customer','Agent','Both','client','customer'].some(t=>a.type?.toLowerCase().includes(t.toLowerCase())) || !['supplier','partner','vendor'].some(t=>a.type?.toLowerCase().includes(t.toLowerCase()));
+  const isSupplier = a => ['Supplier','Vendor','Partner','Both','supplier','vendor'].some(t=>a.type?.toLowerCase().includes(t.toLowerCase()));
+
+  tb.innerHTML=list.map(a=>{
+    const supplier = isSupplier(a);
+    const customer = isCustomer(a) && !supplier; // if supplier, treat as supplier only unless Both
+
+    // AR side (customer): Accounts Receivables - Customer
+    const arEntries=LEDGER.filter(r=>r.agent===a.name&&r.account==='Accounts Receivables - Customer');
+    const arBilled=R(arEntries.filter(r=>r.debit>0).reduce((s,r)=>s+r.debit,0));
+    const arCollected=R(arEntries.filter(r=>r.credit>0).reduce((s,r)=>s+r.credit,0));
+    const arBal=Math.max(0,R(arBilled-arCollected));
+
+    // AP side (supplier): Accounts Payable - Supplier
+    const apEntries=LEDGER.filter(r=>r.agent===a.name&&(r.account==='Accounts Payable - Supplier'||r.account==='Accounts Payable'));
+    const apBilled=R(apEntries.filter(r=>r.credit>0).reduce((s,r)=>s+r.credit,0));
+    const apPaid=R(apEntries.filter(r=>r.debit>0).reduce((s,r)=>s+r.debit,0));
+    const apBal=Math.max(0,R(apBilled-apPaid));
+
+    // Choose which side to show based on type
+    let billed, paidLabel, paid, bal, balType, balColor;
+    if(supplier && !isCustomer(a)){
+      billed=apBilled; paid=apPaid; bal=apBal;
+      paidLabel='Paid'; balType='<span class="badge b-expense">AP</span>'; balColor='var(--blue)';
+    } else if(arBilled>0||arBal>0){
+      billed=arBilled; paid=arCollected; bal=arBal;
+      paidLabel='Collected'; balType='<span class="badge b-collection">AR</span>'; balColor='var(--red)';
+    } else if(apBilled>0||apBal>0){
+      billed=apBilled; paid=apPaid; bal=apBal;
+      paidLabel='Paid'; balType='<span class="badge b-expense">AP</span>'; balColor='var(--blue)';
+    } else {
+      billed=0; paid=0; bal=0; paidLabel='\u2014'; balType='\u2014'; balColor='var(--text3)';
+    }
+
+    return`<tr style="cursor:pointer" onclick="viewAgentDetail('${a.id}')">
+      <td style="font-weight:600">${a.name}</td>
+      <td><span class="badge">${a.type}</span></td>
+      <td><code>${a.ref||'\u2014'}</code></td>
+      <td class="num">${billed>0?P(billed):'\u2014'}</td>
+      <td class="num" style="color:var(--green)">${paid>0?P(paid):'\u2014'}</td>
+      <td class="num" style="color:${bal>0?balColor:'var(--text3)'};font-weight:${bal>0?'700':'400'}">${bal>0?P(bal):'\u2014'}</td>
+      <td>${bal>0?balType:'\u2014'}</td>
+      <td class="no-print" style="white-space:nowrap">
+        <button class="icon-btn" onclick="event.stopPropagation();openAgentModal('${a.id}')">Edit</button>
+        <button class="icon-btn del" onclick="event.stopPropagation();deleteAgent('${a.id}')"></button>
+      </td>
+    </tr>`;
+  }).join('');
+
+  // AR Aging -- Customers only
+  const agArTb=document.getElementById('ag-ar-table');
+  if(agArTb){
+    const arRows=list.map(a=>{
+      const arEntries=LEDGER.filter(r=>r.agent===a.name&&r.account==='Accounts Receivables - Customer');
+      const billed=R(arEntries.filter(r=>r.debit>0).reduce((s,r)=>s+r.debit,0));
+      const collected=R(arEntries.filter(r=>r.credit>0).reduce((s,r)=>s+r.credit,0));
+      const outstanding=Math.max(0,R(billed-collected));
+      let b0=0,b30=0,b60=0,b60p=0;
+      arEntries.filter(r=>r.debit>0).forEach(r=>{
+        const days=Math.floor((now-new Date(r.date+'T00:00'))/86400000);
+        if(days<1)b0+=r.debit;else if(days<31)b30+=r.debit;else if(days<61)b60+=r.debit;else b60p+=r.debit;
+      });
+      return{a,billed,collected,outstanding,b0:R(b0),b30:R(b30),b60:R(b60),b60p:R(b60p)};
+    }).filter(r=>r.billed>0||r.outstanding>0);
+
+    agArTb.innerHTML=arRows.length?arRows.map(r=>`<tr>
+      <td style="font-weight:600">${r.a.name}</td>
+      <td class="num">${P(r.billed)}</td>
+      <td class="num" style="color:var(--green)">${P(r.collected)}</td>
+      <td class="num" style="color:${r.outstanding>0?'var(--red)':'var(--green)'};font-weight:700">${P(r.outstanding)}</td>
+      <td class="num">${r.b0>0?P(r.b0):'\u2014'}</td>
+      <td class="num">${r.b30>0?P(r.b30):'\u2014'}</td>
+      <td class="num">${r.b60>0?P(r.b60):'\u2014'}</td>
+      <td class="num">${r.b60p>0?P(r.b60p):'\u2014'}</td>
+    </tr>`).join('')+`<tr class="tot"><td>TOTAL</td>
+      <td class="num">${P(R(arRows.reduce((s,r)=>s+r.billed,0)))}</td>
+      <td class="num">${P(R(arRows.reduce((s,r)=>s+r.collected,0)))}</td>
+      <td class="num">${P(R(arRows.reduce((s,r)=>s+r.outstanding,0)))}</td>
+      <td colspan="4"></td></tr>`
+    :'<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--text3)">No customer AR data yet.</td></tr>';
+  }
+
+  // AP Aging -- Suppliers only
+  const agApTb=document.getElementById('ag-ap-table');
+  if(agApTb){
+    const apRows=list.map(a=>{
+      const apEntries=LEDGER.filter(r=>r.agent===a.name&&(r.account==='Accounts Payable - Supplier'||r.account==='Accounts Payable'));
+      const billed=R(apEntries.filter(r=>r.credit>0).reduce((s,r)=>s+r.credit,0));
+      const paid=R(apEntries.filter(r=>r.debit>0).reduce((s,r)=>s+r.debit,0));
+      const outstanding=Math.max(0,R(billed-paid));
+      let b0=0,b30=0,b60=0,b60p=0;
+      apEntries.filter(r=>r.credit>0).forEach(r=>{
+        const days=Math.floor((now-new Date(r.date+'T00:00'))/86400000);
+        if(days<1)b0+=r.credit;else if(days<31)b30+=r.credit;else if(days<61)b60+=r.credit;else b60p+=r.credit;
+      });
+      return{a,billed,paid,outstanding,b0:R(b0),b30:R(b30),b60:R(b60),b60p:R(b60p)};
+    }).filter(r=>r.billed>0||r.outstanding>0);
+
+    agApTb.innerHTML=apRows.length?apRows.map(r=>`<tr>
+      <td style="font-weight:600">${r.a.name}</td>
+      <td class="num">${P(r.billed)}</td>
+      <td class="num" style="color:var(--green)">${P(r.paid)}</td>
+      <td class="num" style="color:${r.outstanding>0?'var(--blue)':'var(--green)'};font-weight:700">${P(r.outstanding)}</td>
+      <td class="num">${r.b0>0?P(r.b0):'\u2014'}</td>
+      <td class="num">${r.b30>0?P(r.b30):'\u2014'}</td>
+      <td class="num">${r.b60>0?P(r.b60):'\u2014'}</td>
+      <td class="num">${r.b60p>0?P(r.b60p):'\u2014'}</td>
+    </tr>`).join('')+`<tr class="tot"><td>TOTAL</td>
+      <td class="num">${P(R(apRows.reduce((s,r)=>s+r.billed,0)))}</td>
+      <td class="num">${P(R(apRows.reduce((s,r)=>s+r.paid,0)))}</td>
+      <td class="num">${P(R(apRows.reduce((s,r)=>s+r.outstanding,0)))}</td>
+      <td colspan="4"></td></tr>`
+    :'<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--text3)">No supplier AP data yet.</td></tr>';
+  }
+}
+
+function viewAgentDetail(id){
+  const a=AGENTS.find(x=>x.id===id);if(!a)return;
+  const entries=LEDGER.filter(r=>r.agent===a.name).sort((a,b)=>b.date.localeCompare(a.date));
+  const det=document.getElementById('ag-detail');if(!det)return;
+  // Highlight selected row
+  document.querySelectorAll('#ag-table tr').forEach(r=>r.style.background='');
+  const rows=[...document.querySelectorAll('#ag-table tr')];
+  const idx=AGENTS.filter(x=>!document.getElementById('ag-search')?.value||x.name.toLowerCase().includes(document.getElementById('ag-search').value.toLowerCase())).findIndex(x=>x.id===id);
+  if(rows[idx])rows[idx].style.background='var(--gold-bg)';
+
+  det.innerHTML=`<div class="card" style="padding:0">
+    <div style="padding:12px 16px 8px;display:flex;align-items:center;justify-content:space-between">
+      <div class="card-title"> ${a.name} -- Transaction History</div>
+      <span class="badge">${a.type}</span>
+    </div>
+    <div class="tw" style="max-height:380px;overflow-y:auto">
+      <table><thead><tr>
+        <th>Date</th><th>Description</th><th>Section</th>
+        <th class="num">Debit</th><th class="num">Credit</th>
+      </tr></thead><tbody>
+      ${entries.length?entries.map(r=>`<tr>
+        <td>${r.date}</td>
+        <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.desc}</td>
+        <td>${secBadge(r.section)}</td>
+        <td class="num">${r.debit>0?P(r.debit):'\u2014'}</td>
+        <td class="num">${r.credit>0?P(r.credit):'\u2014'}</td>
+      </tr>`).join(''):'<tr><td colspan="5" style="text-align:center;padding:16px;color:var(--text3)">No transactions linked to this agent yet.</td></tr>'}
+      </tbody></table>
+    </div>
+  </div>`;
+}
+
+
+</script>

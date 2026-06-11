@@ -1,0 +1,453 @@
+<script>
+function renderSetAgentsTable(){
+  const tb=document.getElementById('set-agents-table');if(!tb)return;
+  tb.innerHTML=AGENTS.length?AGENTS.map(a=>`<tr>
+    <td style="font-weight:500">${a.name}</td><td><span class="badge">${a.type}</span></td>
+    <td>${a.contact||'\u2014'}</td><td>${a.email||'\u2014'}</td><td><code>${a.ref||'\u2014'}</code></td>
+    <td class="no-print" style="white-space:nowrap"><button class="icon-btn" onclick="openAgentModal('${a.id}')">Edit</button><button class="icon-btn del" onclick="deleteAgent('${a.id}')"></button></td>
+  </tr>`).join(''):'<tr><td colspan="6" style="text-align:center;padding:16px;color:var(--text3)">No agents yet.</td></tr>';
+}
+function openAgentModal(id){
+  const g=x=>document.getElementById(x);
+  if(!g('ag-id'))return;
+  g('ag-id').value=id||'';g('agent-modal-title').textContent=id?'Edit Agent':'Add Agent / Partner';
+  if(id){const a=AGENTS.find(x=>x.id===id);if(a){g('ag-name').value=a.name;g('ag-type').value=a.type;g('ag-contact').value=a.contact||'';g('ag-email').value=a.email||'';g('ag-ref').value=a.ref||'';g('ag-notes').value=a.notes||'';}}
+  else{['ag-name','ag-contact','ag-email','ag-ref','ag-notes'].forEach(x=>{const el=g(x);if(el)el.value='';});if(g('ag-type'))g('ag-type').value='Agent';}
+  g('agent-modal').classList.add('open');
+}
+function saveAgent(){
+  const g=x=>document.getElementById(x)?.value?.trim()||'';
+  const id=document.getElementById('ag-id')?.value;
+  const agent={id:id||Date.now().toString(36),name:g('ag-name'),type:document.getElementById('ag-type')?.value||'Agent',contact:g('ag-contact'),email:g('ag-email'),ref:g('ag-ref').toUpperCase(),notes:g('ag-notes')};
+  if(!agent.name){toast('Enter agent name','err');return;}
+  const idx=AGENTS.findIndex(a=>a.id===id);if(idx>-1)AGENTS[idx]=agent;else AGENTS.push(agent);
+  saveLS();
+  closeModal('agent-modal');renderSetAgentsTable();renderAgents();toggleJEAgent();toast('Agent saved: '+agent.name,'ok');
+}
+function deleteAgent(id){
+  if(!confirm('Remove this agent?'))return;
+  AGENTS=AGENTS.filter(a=>a.id!==id);
+  saveLS();
+  renderSetAgentsTable();renderAgents();toggleJEAgent();toast('Agent removed','warn');
+}
+function getAgentByRef(ref){
+  if(!ref||!AGENTS.length)return null;
+  const r=ref.toUpperCase();return AGENTS.find(a=>a.ref&&r.includes(a.ref))||null;
+}
+
+// = BACKUP / RESTORE =
+function backupAll(){
+  const d={version:'finhub-v1',entries:newEntries,classifications:CLASSIFICATIONS,settings:SETTINGS,agents:AGENTS,exported:new Date().toISOString()};
+  const a=document.createElement('a');a.href='data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(d,null,2));
+  a.download=(SETTINGS.short||'Company')+'_Backup_'+tod()+'.json';a.click();toast('Backup downloaded','ok');
+}
+function restoreBackup(ev){
+  const f=ev.target.files[0];if(!f)return;
+  const r=new FileReader();
+  r.onload=e_=>{
+    try{
+      const d=JSON.parse(e_.target.result);
+      if(d.entries){newEntries=d.entries;LEDGER=BASE_LEDGER.map((r,i)=>({...r,_id:i,_base:true,notes:r.notes||''}));d.entries.forEach(r=>LEDGER.push({...r,_base:false}));}
+      if(d.classifications)CLASSIFICATIONS={...DEFAULT_CLASSIFICATIONS,...d.classifications};
+      if(d.settings)SETTINGS={...SETTINGS,...d.settings};if(d.agents)AGENTS=d.agents;
+      saveLS();try{localStorage.setItem('finhub_class',JSON.stringify(CLASSIFICATIONS));}catch(ex){}
+      try{localStorage.setItem('finhub_settings',JSON.stringify(SETTINGS));}catch(ex){}
+      try{localStorage.setItem('finhub_agents',JSON.stringify(AGENTS));}catch(ex){}
+  if(SHEETS_URL){clearTimeout(_syncTimer);_syncTimer=setTimeout(()=>syncToSheets(true),1500);}
+      applyBranding();loadSettingsPage();updateFooter();toast('Restored '+(d.entries?.length||0)+' entries','ok');
+    }catch(err){toast('Invalid backup: '+err.message,'err');}
+  };r.readAsText(f);
+}
+function clearNewEntries(){
+  if(!confirm('Clear all '+newEntries.length+' manually added entries? Base data is unaffected.'))return;
+  LEDGER=LEDGER.filter(r=>r._base);newEntries=[];saveLS();updateFooter();renderDash();toast('New entries cleared','warn');
+}
+function clearAllAppData(){
+  if(!confirm('Delete ALL stored data for this app? This cannot be undone.'))return;
+  ['finhub_entries','finhub_class','finhub_settings','finhub_agents'].forEach(k=>localStorage.removeItem(k));
+  LEDGER=BASE_LEDGER.map((r,i)=>({...r,_id:i,_base:true,notes:r.notes||''}));
+  newEntries=[];AGENTS=[];CLASSIFICATIONS={...DEFAULT_CLASSIFICATIONS};
+  SETTINGS={name:'My Company',short:'',tin:'',industry:'',fyStart:'2026-01-01',fyEnd:'2026-12-31',addr:'',currency:'\u20B1',locale:'en-PH',vatRate:12,vatReg:'',taxRate:25,birForm:'2550Q',logo:null};
+  applyBranding();loadSettingsPage();updateFooter();renderDash();toast('All data cleared -- fresh start!','ok');
+}
+
+// = BALANCE SHEET / CF / SCE (from ledger) =
+function getBS(){
+  if(LEDGER.length===0)return{totalAssets:0,totalLiabs:0,totalEquity:0,totalCash:0,isEmpty:true};
+  const cashAccts=['Cash - EWB','Cash - RCV','Cash','Petty Cash'];
+  const totalCash=R(Math.max(0,LEDGER.filter(r=>cashAccts.includes(r.account)).reduce((s,r)=>s+r.debit-r.credit,0)));
+  const bals={};LEDGER.forEach(r=>{
+    const cl=classify(r.account);
+    if(cl&&['Revenue','COGS','Expense'].includes(cl.class))return;
+    if(!r.account)return;
+    if(!bals[r.account])bals[r.account]={acct:r.account,cl:cl?cl.class:'',dr:0,cr:0};
+    bals[r.account].dr+=r.debit;bals[r.account].cr+=r.credit;
+  });
+  const LK=['payable','output vat','accrued','advances from','income tax payable'];const EK=['capital','retained earnings'];
+  let tA=0,tL=0,tE=0;
+  Object.entries(bals).forEach(([k,b])=>{const net=R(b.dr-b.cr);const kl=k.toLowerCase();if(EK.some(w=>kl.includes(w)))tE+=Math.abs(net);else if(LK.some(w=>kl.includes(w)))tL+=Math.abs(net);else if(net!==0)tA+=Math.abs(net);});
+  return{totalAssets:R(tA),totalLiabs:R(tL),totalEquity:R(tE),totalCash,isEmpty:false};
+}
+function renderBS(){
+  if(LEDGER.length===0){
+    const empty='<tr><td colspan="2" style="text-align:center;padding:32px;color:var(--text3)">No journal entries yet. Post transactions to populate.</td></tr>';
+    ['bs-assets-body','bs-liab-body'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=empty;});
+    mkMetrics('bs-metrics',[{l:'Total Assets',v:'\u2014'},{l:'Total Liabilities',v:'\u2014'},{l:'Total Equity',v:'\u2014'},{l:'Balanced',v:'\u2014'}]);
+    const cc=document.getElementById('bs-cash-cards');if(cc)cc.innerHTML='<div style="color:var(--text3);font-size:12px;padding:14px">No cash entries yet.</div>';
+    return;
+  }
+  const bs=getBS();
+  const bals={};LEDGER.forEach(r=>{const cl=r.bs_class||classify(r.account).bs||r.account;if(!cl||cl==='\u2014')return;if(!bals[cl])bals[cl]={acct:cl,dr:0,cr:0};bals[cl].dr+=r.debit;bals[cl].cr+=r.credit;});
+  const LK=['payable','output vat','accrued','advances from','income tax payable'];const EK=['capital','retained earnings'];
+  const assets=[],liabs=[],equity=[];
+  Object.values(bals).forEach(b=>{
+    const net=R(b.dr-b.cr);if(net===0)return;
+    const row={acct:b.acct,net};
+    if(b.cl==='Asset'||b.cl==='Contra')assets.push(row);
+    else if(b.cl==='Liability')liabs.push(row);
+    else if(b.cl==='Equity')equity.push(row);
+    else{const k=b.acct.toLowerCase();
+      if(EK.some(w=>k.includes(w)))equity.push(row);
+      else if(LK.some(w=>k.includes(w)))liabs.push(row);
+      else if(!['revenue','cogs','expense','cost of goods'].some(w=>k.includes(w)))assets.push(row);}
+  });
+  const ab=document.getElementById('bs-assets-body');
+  if(ab)ab.innerHTML=assets.map(r=>`<tr><td>${r.acct}</td><td class="num">${P(Math.abs(r.net))}</td></tr>`).join('')+`<tr class="sub"><td>Total Assets</td><td class="num">${P(bs.totalAssets)}</td></tr>`;
+  const lb=document.getElementById('bs-liab-body');
+  if(lb){
+    const mpl_=getMonthlyPL();
+    const ni_=R(mpl_.reduce((s,m)=>s+(m.rev-m.cogs-m.opex),0));
+    const tL_=R(liabs.reduce((s,r)=>s+Math.abs(r.net),0));
+    const tEbase_=R(equity.reduce((s,r)=>s+Math.abs(r.net),0));
+    const tE_=R(tEbase_+ni_);
+    const tA_=R(assets.reduce((s,r)=>s+Math.abs(r.net),0));
+    let h='';
+    if(liabs.length)h+=`<tr><td class="sec" colspan="2">Liabilities</td></tr>`+liabs.map(r=>`<tr><td style="padding-left:12px">${r.acct}</td><td class="num">${P(Math.abs(r.net))}</td></tr>`).join('')+`<tr class="sub"><td>Total Liabilities</td><td class="num">${P(tL_)}</td></tr>`;
+    h+=`<tr><td class="sec" colspan="2">Equity</td></tr>`;
+    equity.forEach(r=>h+=`<tr><td style="padding-left:12px">${r.acct}</td><td class="num">${P(Math.abs(r.net))}</td></tr>`);
+    h+=`<tr><td style="padding-left:12px">Net Income (Loss)</td><td class="num" style="color:${ni_>=0?'var(--green)':'var(--red)'}">${P(ni_)}</td></tr>`;
+    h+=`<tr class="sub"><td>Total Equity</td><td class="num">${P(tE_)}</td></tr>`;
+    h+=`<tr class="tot"><td>Total Liab. & Equity</td><td class="num">${P(tL_+tE_)}</td></tr>`;
+    lb.innerHTML=h;
+  }
+  const cc=document.getElementById('bs-cash-cards');
+  if(cc){const cashAccts=['Cash - EWB','Cash - RCV','Cash','Petty Cash'];const items=cashAccts.map(a=>{const bal=R(LEDGER.filter(r=>r.account===a).reduce((s,r)=>s+r.debit-r.credit,0));return{a,bal};}).filter(c=>Math.abs(c.bal)>0.01);const tot=items.reduce((s,c)=>s+c.bal,0);cc.innerHTML=items.length?items.map(c=>`<div style="background:var(--surface2);border-radius:var(--rs);padding:13px 15px"><div style="font-size:9.5px;font-weight:700;color:var(--text3);text-transform:uppercase;margin-bottom:4px">${c.a}</div><div style="font-size:16px;font-weight:700;font-family:'IBM Plex Mono',monospace">${P(c.bal)}</div></div>`).join('')+`<div style="background:#0e0d0b;border-radius:var(--rs);padding:13px 15px;color:#fff"><div style="font-size:9.5px;font-weight:700;text-transform:uppercase;margin-bottom:4px;opacity:.5">Total Cash</div><div style="font-size:16px;font-weight:700;font-family:'IBM Plex Mono',monospace">${P(tot)}</div></div>`:`<div style="color:var(--text3);font-size:12px;padding:14px">No cash entries yet.</div>`;}
+  mkMetrics('bs-metrics',[{l:'Total Assets',v:P(bs.totalAssets),c:'c-blue'},{l:'Total Liabilities',v:P(bs.totalLiabs),c:'c-red'},{l:'Total Equity',v:P(bs.totalEquity),c:'c-green'},{l:'Balanced',v:Math.abs(bs.totalAssets-bs.totalLiabs-bs.totalEquity)<1?'OK Yes':'! Check',cc:Math.abs(bs.totalAssets-bs.totalLiabs-bs.totalEquity)<1?'up':'dn'}]);
+}
+function renderSCE(){
+  const b=document.getElementById('sce-body');if(!b)return;
+  if(LEDGER.length===0){
+    b.innerHTML=`<tr><td colspan="4" style="text-align:center;padding:32px;color:var(--text3)">No journal entries yet.</td></tr>`;
+    mkMetrics('sce-metrics',[{l:'Share Capital',v:'\u2014'},{l:'Retained Earnings',v:'\u2014'},{l:'Net Income',v:'\u2014'},{l:'Total Equity',v:'\u2014'}]);
+    return;
+  }
+  // Flexible capital matching: any account containing 'capital' or 'advances from shareholder'
+  const capKW=['share capital','paid-in capital','paid in capital','owner\'s capital','owners capital','capital stock','advances from shareholder'];
+  const reKW=['retained earnings','retained income'];
+  const sc=R(LEDGER.filter(r=>{const k=r.account.toLowerCase();return capKW.some(w=>k.includes(w));}).reduce((s,r)=>s+r.credit-r.debit,0));
+  const re_=R(LEDGER.filter(r=>{const k=r.account.toLowerCase();return reKW.some(w=>k.includes(w));}).reduce((s,r)=>s+r.credit-r.debit,0));
+  const ni=R(getMonthlyPL().reduce((s,m)=>s+(m.np||0),0));
+  // Additional equity contributions during period (capital calls / withdrawals)
+  const capAdditions=R(LEDGER.filter(r=>{const k=r.account.toLowerCase();return capKW.some(w=>k.includes(w))&&r.credit>0;}).reduce((s,r)=>s+r.credit,0));
+  const capWithdrawals=R(LEDGER.filter(r=>{const k=r.account.toLowerCase();return capKW.some(w=>k.includes(w))&&r.debit>0;}).reduce((s,r)=>s+r.debit,0));
+  const openingSC=R(sc-(capAdditions-capWithdrawals));// opening = closing minus net activity
+  const closingSC=sc;
+  const closingRE=R(re_+ni);
+  const totalEquity=R(closingSC+closingRE);
+  mkMetrics('sce-metrics',[
+    {l:'Share Capital',v:P(closingSC),c:'c-blue'},
+    {l:'Retained Earnings',v:P(re_),c:re_>=0?'c-green':'c-red'},
+    {l:'Net Income (Loss)',v:P(ni),c:ni>=0?'c-green':'c-red'},
+    {l:'Total Equity',v:P(totalEquity),c:totalEquity>=0?'c-green':'c-red'},
+  ]);
+  let rows=`<tr><td>Opening Balance</td><td class="num">${P(openingSC)}</td><td class="num">${P(re_)}</td><td class="num">${P(openingSC+re_)}</td></tr>`;
+  if(capAdditions>0)rows+=`<tr><td style="padding-left:12px">Capital contributions</td><td class="num up">${P(capAdditions)}</td><td class="num">--</td><td class="num up">${P(capAdditions)}</td></tr>`;
+  if(capWithdrawals>0)rows+=`<tr><td style="padding-left:12px">Capital withdrawals / dividends</td><td class="num dn">(${P(capWithdrawals)})</td><td class="num">--</td><td class="num dn">(${P(capWithdrawals)})</td></tr>`;
+  rows+=`<tr><td style="padding-left:12px">Net income (loss) for the period</td><td class="num">--</td><td class="num ${ni>=0?'up':'dn'}">${ni>=0?P(ni):'('+P(Math.abs(ni)+')')}</td><td class="num ${ni>=0?'up':'dn'}">${ni>=0?P(ni):'('+P(Math.abs(ni)+')')}</td></tr>`;
+  rows+=`<tr class="tot"><td>Closing Balance</td><td class="num">${P(closingSC)}</td><td class="num">${P(closingRE)}</td><td class="num">${P(totalEquity)}</td></tr>`;
+  b.innerHTML=rows;
+}
+function renderCF(){
+  const cashAccts=['Cash - EWB','Cash - RCV','Cash','Petty Cash'];
+  const closingCash=R(LEDGER.filter(r=>cashAccts.includes(r.account)).reduce((s,r)=>s+r.debit-r.credit,0));
+  const mpl=getMonthlyPL();
+  const netIncome=R(mpl.reduce((s,m)=>s+(m.np||0),0));
+  const dep=R(LEDGER.filter(r=>r.account==='Depreciation Expense'&&r.debit>0).reduce((s,r)=>s+r.debit,0));
+  const deltaAR=R(LEDGER.filter(r=>r.account==='Accounts Receivables - Customer').reduce((s,r)=>s+r.debit-r.credit,0));
+  const invAccts=['Purchases - Memphis','Purchases - Bonus','Inventory','Merchandise Inventory','Purchases'];
+  const deltaInv=R(LEDGER.filter(r=>invAccts.includes(r.account)).reduce((s,r)=>s+(r.debit>0?r.debit:0)-(r.credit>0?r.credit:0),0));
+  const apAccts=['Accounts Payable - Supplier','Accounts Payable - Customer','Accounts Payable'];
+  const deltaAP=R(LEDGER.filter(r=>apAccts.includes(r.account)).reduce((s,r)=>s+r.credit-r.debit,0));
+  const deltaOCL=R(LEDGER.filter(r=>['Output VAT','SSS Contribution Payable','PHIC Contribution Payable','HDMF Contribution Payable','Income Tax Payable','Accrued Expenses'].includes(r.account)).reduce((s,r)=>s+r.credit-r.debit,0));
+  const netOps=R(netIncome+dep-deltaAR-deltaInv+deltaAP+deltaOCL);
+  const capex=R(LEDGER.filter(r=>['Computer Equipment','Property and Equipment','Furniture and Fixtures','Vehicles','Leasehold Improvements'].includes(r.account)&&r.debit>0).reduce((s,r)=>s+r.debit,0));
+  const investing=R(-capex);
+  const financing=R(LEDGER.filter(r=>r.account==='Share Capital'&&r.credit>0).reduce((s,r)=>s+r.credit,0)-LEDGER.filter(r=>r.account==='Share Capital'&&r.debit>0).reduce((s,r)=>s+r.debit,0));
+  const netChange=R(netOps+investing+financing);
+  const isEmpty=LEDGER.length===0;
+  const cfBody=document.getElementById('cf-body');
+  if(cfBody){
+    cfBody.innerHTML=isEmpty?'<tr><td colspan="2" style="text-align:center;padding:32px;color:var(--text3)">No journal entries yet. Post transactions to see cash flow.</td></tr>':
+    `<tr><td class="sec" colspan="2">Operating Activities</td></tr>
+    <tr><td style="padding-left:12px">Net income (loss)</td><td class="num">${P(netIncome)}</td></tr>
+    <tr><td style="padding-left:12px">Depreciation & amortization</td><td class="num">${dep>0?P(dep):'\u2014'}</td></tr>
+    <tr><td style="padding-left:12px">Delta Accounts receivable</td><td class="num ${-deltaAR>=0?'up':'dn'}">${P(-deltaAR)}</td></tr>
+    <tr><td style="padding-left:12px">Delta Inventories</td><td class="num ${-deltaInv>=0?'up':'dn'}">${P(-deltaInv)}</td></tr>
+    <tr><td style="padding-left:12px">Delta Accounts payable</td><td class="num ${deltaAP>=0?'up':'dn'}">${P(deltaAP)}</td></tr>
+    <tr><td style="padding-left:12px">Delta Other current liabilities</td><td class="num ${deltaOCL>=0?'up':'dn'}">${P(deltaOCL)}</td></tr>
+    <tr class="sub"><td>Net Cash from Operating</td><td class="num ${netOps>=0?'up':'dn'}">${P(netOps)}</td></tr>
+    <tr><td class="sec" colspan="2">Investing Activities</td></tr>
+    <tr><td style="padding-left:12px">Capital expenditures</td><td class="num">${capex>0?'('+P(capex)+')':'\u2014'}</td></tr>
+    <tr class="sub"><td>Net Cash from Investing</td><td class="num ${investing>=0?'up':'dn'}">${P(investing)}</td></tr>
+    <tr><td class="sec" colspan="2">Financing Activities</td></tr>
+    <tr><td style="padding-left:12px">Capital contributions</td><td class="num">${financing>0?P(financing):'\u2014'}</td></tr>
+    <tr class="sub"><td>Net Cash from Financing</td><td class="num ${financing>=0?'up':'dn'}">${P(financing)}</td></tr>
+    <tr class="sub"><td>Net Change in Cash</td><td class="num ${netChange>=0?'up':'dn'}">${P(netChange)}</td></tr>
+    <tr class="tot"><td>Closing Cash Balance</td><td class="num">${P(Math.max(0,closingCash))}</td></tr>`;
+  }
+  mkMetrics('cf-metrics',[
+    {l:'Net Operating CF',v:isEmpty?'\u2014':P(netOps),c:(!isEmpty&&netOps>=0)?'c-green':'c-red'},
+    {l:'Net Investing CF', v:isEmpty?'\u2014':P(investing)},
+    {l:'Net Financing CF', v:isEmpty?'\u2014':P(financing),c:'c-blue'},
+    {l:'Closing Cash',     v:isEmpty?'\u2014':P(Math.max(0,closingCash)),c:'c-green'},
+  ]);
+  const el=document.getElementById('cf-chart');if(!el)return;
+  if(cCF)cCF.destroy();if(isEmpty){cCF=null;return;}
+  cCF=new Chart(el,{type:'bar',data:{labels:['Net Income','Oper. CF','Investing','Financing','Closing Cash'],datasets:[{data:[netIncome,netOps,investing,financing,Math.max(0,closingCash)],backgroundColor:[netIncome>=0?'#166534':'#991b1b',netOps>=0?'#166534':'#991b1b','#6d28d9','#1a56db','#166534'],borderRadius:5,borderSkipped:false}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{ticks:{callback:v=>{const a=Math.abs(v);return(v<0?'-':'')+(a>=1e6?'\u20B1'+(a/1e6).toFixed(1)+'M':a>=1000?'\u20B1'+(a/1000).toFixed(0)+'K':'\u20B1'+a);},font:{size:10}}}}}});
+}
+// = BANK RECONCILIATION
+const CASH_ACCOUNTS=['Cash - EWB','Cash - RCV','Cash','Petty Cash','Cash on Hand','Cash in Bank'];
+
+function getReconAccounts(){
+  const accts=new Set();
+  CASH_ACCOUNTS.forEach(a=>accts.add(a));
+  LEDGER.forEach(r=>{const k=r.account.toLowerCase();if(k.includes('cash')||k.includes('bank'))accts.add(r.account);});
+  return [...accts].filter(a=>LEDGER.some(r=>r.account===a));
+}
+
+function populateReconAcctSelects(){
+  const accts=getReconAccounts();
+  const opts=accts.length?accts.map(a=>`<option value="${a}">${a}</option>`).join(''):`<option value="">No cash/bank accounts in ledger</option>`;
+  const s1=document.getElementById('recon-acct');
+  const s2=document.getElementById('rm-acct');
+  const cur1=s1?s1.value:'';
+  const cur2=s2?s2.value:'';
+  if(s1){s1.innerHTML=`<option value="">-- Select account --</option>`+opts;s1.value=cur1;}
+  if(s2){s2.innerHTML=`<option value="">-- Select --</option>`+opts;s2.value=cur2;}
+}
+
+function getBankStatements(){
+  try{return JSON.parse(localStorage.getItem('finhub_bank_statements')||'[]');}catch(e){return[];}
+}
+function saveBankStatements(data){
+  localStorage.setItem('finhub_bank_statements',JSON.stringify(data));
+  if(SHEETS_URL){clearTimeout(_syncTimer);_syncTimer=setTimeout(()=>syncToSheets(true),1500);}
+}
+
+function openReconModal(){
+  populateReconAcctSelects();
+  const acctEl=document.getElementById('recon-acct');
+  const rmAcct=document.getElementById('rm-acct');
+  if(acctEl&&acctEl.value&&rmAcct)rmAcct.value=acctEl.value;
+  const dateEl=document.getElementById('recon-date');
+  const rmDate=document.getElementById('rm-date');
+  if(dateEl&&dateEl.value&&rmDate)rmDate.value=dateEl.value;
+  else if(rmDate)rmDate.value=tod();
+  document.getElementById('rm-desc').value='';
+  document.getElementById('rm-deposit').value='';
+  document.getElementById('rm-withdrawal').value='';
+  document.getElementById('recon-modal').classList.add('open');
+}
+function closeReconModal(){document.getElementById('recon-modal').classList.remove('open');}
+
+function saveReconEntry(){
+  const acct=document.getElementById('rm-acct').value;
+  const date=document.getElementById('rm-date').value;
+  const desc=document.getElementById('rm-desc').value.trim();
+  const dep=parseFloat(document.getElementById('rm-deposit').value)||0;
+  const wdl=parseFloat(document.getElementById('rm-withdrawal').value)||0;
+  if(!acct){toast('Select a bank account','err');return;}
+  if(!date){toast('Enter a date','err');return;}
+  if(!desc){toast('Enter a description','err');return;}
+  if(dep===0&&wdl===0){toast('Enter deposit or withdrawal amount','err');return;}
+  const stmts=getBankStatements();
+  stmts.push({id:Date.now()+'_'+Math.random().toString(36).slice(2),acct,date,desc,deposit:dep,withdrawal:wdl});
+  saveBankStatements(stmts);
+  closeReconModal();
+  toast('Bank statement entry saved','ok');
+  renderRecon();
+}
+
+function deleteReconEntry(id){
+  const stmts=getBankStatements().filter(s=>s.id!==id);
+  saveBankStatements(stmts);
+  renderRecon();
+  toast('Entry removed');
+}
+
+function renderRecon(){
+  populateReconAcctSelects();
+  const acct=document.getElementById('recon-acct')?document.getElementById('recon-acct').value:'';
+  const dateStr=document.getElementById('recon-date')?document.getElementById('recon-date').value:'';
+
+  // --- Book side: ledger entries for this account up to statement date
+  // If no date selected, show ALL entries (no date cap)
+  const bookEntries=LEDGER.filter(r=>r.account===acct&&(!dateStr||r.date<=dateStr)).sort((a,b)=>a.date.localeCompare(b.date));
+  let bookBal=0;
+  const bookBody=document.getElementById('recon-book-body');
+  if(bookBody){
+    if(!acct){bookBody.innerHTML=`<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text3)">Select a bank account above.</td></tr>`;
+    }else if(bookEntries.length===0){bookBody.innerHTML=`<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text3)">No ledger entries for this account${dateStr?' up to '+dateStr:''}.</td></tr>`;
+    }else{
+      let running=0;
+      bookBody.innerHTML=bookEntries.map(r=>{
+        running+=R(r.debit-r.credit);
+        const desc=r.desc||r.description||'\u2014';
+        return`<tr><td>${r.date}</td><td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${desc}">${desc}</td><td class="num">${r.debit>0?P(r.debit):'\u2014'}</td><td class="num">${r.credit>0?P(r.credit):'\u2014'}</td><td class="num">${P(running)}</td><td></td></tr>`;
+      }).join('');
+      bookBal=running;
+    }
+  }
+  const bookTot=document.getElementById('recon-book-total');
+  if(bookTot)bookTot.textContent=acct?P(bookBal):'\u2014';
+
+  // --- Bank side: manual statement entries
+  const stmts=getBankStatements().filter(s=>s.acct===acct&&(!dateStr||s.date<=dateStr)).sort((a,b)=>a.date.localeCompare(b.date));
+  let bankBal=0;let bankRunning=0;
+  const bankBody=document.getElementById('recon-bank-body');
+  if(bankBody){
+    if(!acct){bankBody.innerHTML=`<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text3)">Select a bank account above.</td></tr>`;
+    }else if(stmts.length===0){bankBody.innerHTML=`<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text3)">No statement entries yet. Click "+ Add Line" to add bank statement items.</td></tr>`;
+    }else{
+      bankBody.innerHTML=stmts.map(s=>{
+        bankRunning+=R((s.deposit||0)-(s.withdrawal||0));
+        const desc=s.desc||s.description||'\u2014';
+        return`<tr><td>${s.date}</td><td style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${desc}">${desc}</td><td class="num">${s.deposit>0?P(s.deposit):'\u2014'}</td><td class="num">${s.withdrawal>0?P(s.withdrawal):'\u2014'}</td><td class="num">${P(bankRunning)}</td><td><button class="icon-btn del" onclick="deleteReconEntry('${s.id}')">x</button></td></tr>`;
+      }).join('');
+      bankBal=bankRunning;
+    }
+  }
+  const bankTot=document.getElementById('recon-bank-total');
+  if(bankTot)bankTot.textContent=acct?P(bankBal):'\u2014';
+
+  // --- Reconciliation summary (simple: Book vs Bank)
+  const sumEl=document.getElementById('recon-summary');
+  if(sumEl&&acct){
+    const diff=R(bankBal-bookBal);
+    const balanced=Math.abs(diff)<0.01;
+    sumEl.innerHTML=`
+      <div class="recon-summary-row"><span>Book Balance (per Ledger)</span><span class="recon-val">${P(bookBal)}</span></div>
+      <div style="height:8px"></div>
+      <div class="recon-summary-row"><span>Bank Statement Balance</span><span class="recon-val">${P(bankBal)}</span></div>
+      <div style="height:8px"></div>
+      <div class="recon-summary-row tot"><span>Difference</span><span class="recon-val ${balanced?'':'recon-diff-neg'}">${balanced?'\u2014':P(Math.abs(diff))}</span></div>
+      <div style="height:8px"></div>
+      <div class="recon-summary-row ${balanced?'balanced':'unbalanced'}">
+        <span>${balanced?'\u2705 Reconciled \u2014 Balances Match':'\u26A0\uFE0F Difference \u2014 Review entries'}</span>
+        <span class="recon-val">${balanced?'\u20B10.00':(diff>0?'+':'')+P(Math.abs(diff))}</span>
+      </div>`;
+  }else if(sumEl&&!acct){
+    sumEl.innerHTML=`<div class="empty"><div class="eico"></div><p>Select a bank account and statement date above to begin reconciliation.</p></div>`;
+  }
+
+  // Outstanding deposits (in book but not matching bank)
+  const odEl=document.getElementById('recon-outstanding-deposits');
+  const owEl=document.getElementById('recon-outstanding-withdrawals');
+  if(odEl){
+    const deps=bookEntries.filter(r=>r.debit>0&&!stmts.some(s=>s.deposit>0&&Math.abs(s.deposit-r.debit)<0.01&&s.date===r.date));
+    odEl.innerHTML=deps.length?deps.map(r=>`<tr><td>${r.date}</td><td>${r.desc||r.description||'\u2014'}</td><td class="num">${P(r.debit)}</td></tr>`).join(''):`<tr><td colspan="3" style="text-align:center;padding:18px;color:var(--text3)">${acct?'None -- all deposits matched.':'Select account above.'}</td></tr>`;
+  }
+  if(owEl){
+    const wdls=bookEntries.filter(r=>r.credit>0&&!stmts.some(s=>s.withdrawal>0&&Math.abs(s.withdrawal-r.credit)<0.01&&s.date===r.date));
+    owEl.innerHTML=wdls.length?wdls.map(r=>`<tr><td>${r.date}</td><td>${r.desc||r.description||'\u2014'}</td><td class="num">${P(r.credit)}</td></tr>`).join(''):`<tr><td colspan="3" style="text-align:center;padding:18px;color:var(--text3)">${acct?'None -- all withdrawals matched.':'Select account above.'}</td></tr>`;
+  }
+
+  // Metrics
+  const diff2=acct?R(bookBal-bankBal):0;
+  mkMetrics('recon-metrics',[
+    {l:'Book Balance',v:acct?P(bookBal):'\u2014',c:'c-blue'},
+    {l:'Bank Balance',v:acct?P(bankBal):'\u2014',c:'c-green'},
+    {l:'Difference',v:acct?P(Math.abs(diff2)):'\u2014',c:acct?(Math.abs(diff2)<0.01?'c-green':'c-red'):''},
+    {l:'Status',v:acct?(Math.abs(diff2)<0.01?'OK Balanced':'! Review'):'\u2014'},
+  ]);
+}
+
+// = USER MANAGEMENT
+function renderUserMgmtTable(){
+  const tb=document.getElementById('user-mgmt-table');if(!tb)return;
+  const users=getPINUsers();
+  if(users.length===0){
+    tb.innerHTML=`<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--text3)">No users yet. The first person to sign in becomes admin automatically.</td></tr>`;
+    return;
+  }
+  tb.innerHTML=users.map((u,i)=>`<tr>
+    <td style="font-family:'IBM Plex Mono',monospace;font-size:12px">${u.username}</td>
+    <td>${u.displayName||u.username}</td>
+    <td><span class="badge ${u.role==='admin'?'b-sale':'b-collection'}">${u.role||'user'}</span></td>
+    <td><span class="badge ${u.active!==false?'b-collection':'b-expense'}">${u.active!==false?'Active':'Inactive'}</span></td>
+    <td style="display:flex;gap:4px">
+      <button class="btn btn-sm" onclick="openEditUserModal(${i})">\u270F</button>
+      <button class="btn btn-sm btn-red" onclick="deleteUser(${i})">x</button>
+    </td>
+  </tr>`).join('');
+}
+
+function openAddUserModal(){
+  document.getElementById('user-modal-title').textContent='Add User';
+  document.getElementById('um-editing-idx').value='';
+  document.getElementById('um-username').value='';
+  document.getElementById('um-display').value='';
+  document.getElementById('um-pin').value='';
+  document.getElementById('um-pin').placeholder='Min. 4 characters';
+  document.getElementById('um-role').value='user';
+  document.getElementById('um-active').value='true';
+  document.getElementById('user-modal').classList.add('open');
+}
+
+function openEditUserModal(idx){
+  const users=getPINUsers();const u=users[idx];if(!u)return;
+  document.getElementById('user-modal-title').textContent='Edit User';
+  document.getElementById('um-editing-idx').value=idx;
+  document.getElementById('um-username').value=u.username;
+  document.getElementById('um-display').value=u.displayName||'';
+  document.getElementById('um-pin').value='';
+  document.getElementById('um-pin').placeholder='Leave blank to keep current PIN';
+  document.getElementById('um-role').value=u.role||'user';
+  document.getElementById('um-active').value=u.active===false?'false':'true';
+  document.getElementById('user-modal').classList.add('open');
+}
+
+async function saveUser(){
+  const idx=document.getElementById('um-editing-idx').value;
+  const username=(document.getElementById('um-username').value||'').trim().toLowerCase();
+  const display=(document.getElementById('um-display').value||'').trim();
+  const pin=(document.getElementById('um-pin').value||'').trim();
+  const role=document.getElementById('um-role').value;
+  const active=document.getElementById('um-active').value!=='false';
+
+  if(!username){toast('Enter a username','err');return;}
+  if(idx===''&&!pin){toast('Enter a PIN for the new user','err');return;}
+  if(pin&&pin.length<4){toast('PIN must be at least 4 characters','err');return;}
+
+  const users=getPINUsers();
+
+  if(idx===''){
+    // New user -- check duplicate
+    if(users.some(u=>u.username===username)){toast('Username already exists','err');return;}
+    const hashed=await hashPIN(pin);
+    users.push({username,displayName:display||username,pin:hashed,role,active});
+    toast('User added v','ok');
+  }else{
+    // Edit existing
+    const i=parseInt(idx);
+    const hashed=pin?await hashPIN(pin):users[i].pin;
+    users[i]={...users[i],username,displayName:display||username,pin:hashed,role,active};
+    toast('User updated v','ok');
+  }
+  savePINUsers(users);
+  closeModal('user-modal');
+  renderUserMgmtTable();
+}
+
+
+</script>
