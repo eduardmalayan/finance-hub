@@ -35,7 +35,7 @@
     <button onclick="pinLogin()" id="lock-login-btn"
       style="width:100%;padding:13px;background:#3b82f6;color:#fff;border:none;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;transition:background .2s"
       onmouseover="this.style.background='#2563eb'" onmouseout="this.style.background='#3b82f6'">
-      Sign In ?
+      Sign In?
     </button>
     <p id="lock-error" style="color:#f87171;font-size:12.5px;margin-top:12px;min-height:18px"></p>
   </div>
